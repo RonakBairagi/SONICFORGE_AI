@@ -135,6 +135,16 @@ export default function CustomSongPage() {
   const [generationError, setGenerationError] = useState<string | null>(null);
   const [latestTrack, setLatestTrack] = useState<GeneratedTrack | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const isSubmittingRef = useRef<boolean>(false);
+  const cancelledByUserRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    return () => {
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort();
+      }
+    };
+  }, []);
 
   // Timer for generation
   useEffect(() => {
@@ -192,16 +202,20 @@ export default function CustomSongPage() {
 
   // Cancel generation in flight
   const handleCancel = () => {
+    cancelledByUserRef.current = true;
     if (abortControllerRef.current) {
       abortControllerRef.current.abort();
       abortControllerRef.current = null;
     }
+    isSubmittingRef.current = false;
     setGenerationState('cancelled');
     info('Generation Cancelled', 'Audio composition request stopped.');
   };
 
   // Trigger Song Generation
   const handleGenerateSong = async () => {
+    if (isSubmittingRef.current) return;
+
     // 1. Validating State
     setGenerationState('validating');
     setGenerationError(null);
@@ -221,12 +235,13 @@ export default function CustomSongPage() {
     }
 
     // 2. Preparing State
+    isSubmittingRef.current = true;
+    cancelledByUserRef.current = false;
     setGenerationState('preparing');
     setGenerationTimeElapsed(0);
     const controller = new AbortController();
     abortControllerRef.current = controller;
 
-    // Safety timeout: 45s
     // Safety timeout: abort client request after 90s so deep models finish without hanging indefinitely
     const timeoutId = setTimeout(() => {
       controller.abort();
@@ -263,9 +278,27 @@ export default function CustomSongPage() {
       // 4. Receiving & Processing State
       setGenerationState('receiving');
 
-      const data = await response.json();
+      const rawText = await response.text();
+      let data: Record<string, unknown> = {};
+      try {
+        data = rawText ? JSON.parse(rawText) : {};
+      } catch {
+        data = {};
+      }
+
       if (!response.ok) {
-        throw new Error(data.error || 'Failed to render custom song');
+        const errMsg =
+          (typeof data.error === 'string' && data.error) ||
+          (rawText && !rawText.trim().startsWith('<') ? rawText.slice(0, 200) : '') ||
+          `Failed to render custom song (HTTP ${response.status})`;
+        throw new Error(errMsg);
+      }
+
+      if (!data.success || typeof data.audioUrl !== 'string' || !data.audioUrl.trim()) {
+        throw new Error(
+          (typeof data.error === 'string' && data.error) ||
+            'The server finished without returning playable audio.'
+        );
       }
 
       setGenerationState('processing');
@@ -284,14 +317,17 @@ export default function CustomSongPage() {
         vocalGender: isVocalSong ? vocalGender : undefined,
         language: isVocalSong ? language : undefined,
         forceInstrumental: !isVocalSong,
-        durationMs: data.durationMs || durationSec * 1000,
-        modelId: data.modelId || 'music_v2_5',
+        durationMs: Number(data.durationMs) || durationSec * 1000,
+        modelId: typeof data.modelId === 'string' ? data.modelId : 'music_v2_5',
         provider: 'elevenlabs',
         audioUrl: data.audioUrl,
         createdAt: Date.now(),
         status: 'completed',
         isFavorite: false,
-        generationTimeSeconds: data.generationTimeSeconds || generationTimeElapsed,
+        generationTimeSeconds:
+          typeof data.generationTimeSeconds === 'number'
+            ? data.generationTimeSeconds
+            : generationTimeElapsed,
       };
 
       await saveTrack(newTrack);
@@ -308,9 +344,16 @@ export default function CustomSongPage() {
       play({ type: 'track', item: newTrack });
     } catch (err: unknown) {
       clearTimeout(timeoutId);
-      if (err instanceof DOMException && err.name === 'AbortError') {
+      const isAbort =
+        (err instanceof DOMException && err.name === 'AbortError') ||
+        (err instanceof Error && err.name === 'AbortError');
+      if (isAbort) {
         setGenerationState('cancelled');
-        setGenerationError('Generation request was cancelled or timed out after 45s.');
+        setGenerationError(
+          cancelledByUserRef.current
+            ? 'Generation request was cancelled.'
+            : 'Generation request timed out after 90 seconds. Please retry with a shorter duration.'
+        );
       } else {
         const msg = err instanceof Error ? err.message : 'Custom song generation failed';
         setGenerationState('failed');
@@ -318,6 +361,7 @@ export default function CustomSongPage() {
         error('Generation Error', msg);
       }
     } finally {
+      isSubmittingRef.current = false;
       abortControllerRef.current = null;
     }
   };
@@ -713,7 +757,7 @@ export default function CustomSongPage() {
                     State: {generationState}...
                   </p>
                   <p className="text-[10px] text-center text-slate-400 font-mono">
-                    Elapsed: {generationTimeElapsed}s (Timeout cap: 45s)
+                    Elapsed: {generationTimeElapsed}s (Timeout cap: 90s)
                   </p>
                 </div>
               )}

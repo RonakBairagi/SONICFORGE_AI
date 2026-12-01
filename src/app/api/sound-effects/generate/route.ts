@@ -1,9 +1,20 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { Buffer } from 'buffer';
+import crypto from 'crypto';
+import {
+  getElevenLabsApiKey,
+  parseElevenLabsError,
+  logProviderEvent,
+} from '@/lib/elevenlabs';
+
+export const dynamic = 'force-dynamic';
+export const maxDuration = 60;
 
 export async function POST(req: NextRequest) {
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 25000); // 25s server-side safety timeout
+  const timeoutId = setTimeout(() => controller.abort(), 30000);
+  const startTime = Date.now();
+  const requestId = crypto.randomUUID().slice(0, 8);
 
   try {
     const body = await req.json();
@@ -14,7 +25,7 @@ export async function POST(req: NextRequest) {
       loop = false,
     } = body;
 
-    const apiKey = (process.env.ELEVENLABS_API_KEY || process.env.ELEVEN_LABS_API_KEY)?.trim();
+    const apiKey = getElevenLabsApiKey();
     if (!apiKey) {
       clearTimeout(timeoutId);
       return NextResponse.json(
@@ -34,106 +45,95 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Clamp duration between 0.5s and 30s (ElevenLabs SFX v3 supports up to 30 seconds)
     const clampedDuration = Math.max(0.5, Math.min(30.0, Number(duration_seconds) || 4.0));
-    // Clamp prompt influence between 0.0 and 1.0
     const clampedInfluence = Math.max(0.0, Math.min(1.0, Number(prompt_influence) || 0.3));
 
-    const startTime = Date.now();
+    const models = ['eleven_text_to_sound_v3', 'eleven_text_to_sound_v2'];
+    let response: Response | null = null;
+    let usedModel = models[0];
+    let errorText = '';
 
-    // Call official ElevenLabs Sound Generation API with eleven_text_to_sound_v3
-    // Endpoint: POST https://api.elevenlabs.io/v1/sound-generation
-    let response = await fetch('https://api.elevenlabs.io/v1/sound-generation', {
-      method: 'POST',
-      headers: {
-        'xi-api-key': apiKey,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        text: prompt.trim(),
-        duration_seconds: clampedDuration,
-        prompt_influence: clampedInfluence,
-        loop: Boolean(loop),
-        model_id: 'eleven_text_to_sound_v3',
-      }),
-      signal: controller.signal,
-    });
+    for (const candidateModel of models) {
+      usedModel = candidateModel;
+      response = await fetch('https://api.elevenlabs.io/v1/sound-generation', {
+        method: 'POST',
+        headers: {
+          'xi-api-key': apiKey,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          text: prompt.trim(),
+          duration_seconds: clampedDuration,
+          prompt_influence: clampedInfluence,
+          loop: Boolean(loop),
+          model_id: candidateModel,
+        }),
+        signal: controller.signal,
+      });
 
-    let usedModel = 'eleven_text_to_sound_v3';
+      if (response.ok) {
+        break;
+      }
 
-    // If eleven_text_to_sound_v3 is rejected on certain accounts, fallback to v2
-    if (!response.ok && response.status === 400) {
-      const errCheck = await response.clone().text();
-      if (errCheck.includes('model_id') || errCheck.includes('eleven_text_to_sound_v3')) {
-        response = await fetch('https://api.elevenlabs.io/v1/sound-generation', {
-          method: 'POST',
-          headers: {
-            'xi-api-key': apiKey,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            text: prompt.trim(),
-            duration_seconds: clampedDuration,
-            prompt_influence: clampedInfluence,
-            loop: Boolean(loop),
-            model_id: 'eleven_text_to_sound_v2',
-          }),
-          signal: controller.signal,
-        });
-        usedModel = 'eleven_text_to_sound_v2';
+      errorText = await response.text();
+      const isModelIssue =
+        (response.status === 400 || response.status === 422) &&
+        (errorText.includes('model_id') || errorText.includes(candidateModel));
+
+      if (!isModelIssue) {
+        break;
       }
     }
 
     clearTimeout(timeoutId);
 
+    if (!response) {
+      throw new Error('No response received from ElevenLabs Sound Generation API');
+    }
+
     if (!response.ok) {
-      const errorText = await response.text();
-      let errorJson: { detail?: { message?: string } | string } = {};
-      try {
-        errorJson = JSON.parse(errorText);
-      } catch (_) {}
-
-      const message =
-        typeof errorJson.detail === 'string'
-          ? errorJson.detail
-          : errorJson.detail?.message ||
-            `Sound Effects API returned status ${response.status}: ${errorText.substring(0, 200)}`;
-
-      if (response.status === 401) {
-        return NextResponse.json(
-          { error: 'Invalid or unauthorized ElevenLabs API key.', code: 'UNAUTHORIZED' },
-          { status: 401 }
-        );
-      }
-      if (response.status === 429) {
-        return NextResponse.json(
-          {
-            error: 'ElevenLabs rate limit or character quota exceeded. Please wait 60 seconds.',
-            code: 'RATE_LIMIT_EXCEEDED',
-          },
-          { status: 429 }
-        );
-      }
-      if (response.status === 402) {
-        return NextResponse.json(
-          {
-            error: 'ElevenLabs account has insufficient character credits for sound effect generation.',
-            code: 'INSUFFICIENT_CREDITS',
-          },
-          { status: 402 }
-        );
-      }
+      const parsedErr = parseElevenLabsError(response.status, errorText);
+      logProviderEvent({
+        requestId,
+        route: '/api/sound-effects/generate',
+        provider: 'elevenlabs_sfx',
+        status: response.status,
+        elapsedMs: Date.now() - startTime,
+        modelId: usedModel,
+        code: parsedErr.code,
+      });
 
       return NextResponse.json(
-        { error: message, code: 'PROVIDER_ERROR', rawStatus: response.status },
-        { status: response.status }
+        {
+          error: parsedErr.message,
+          code: parsedErr.code,
+          rawStatus: response.status,
+        },
+        { status: parsedErr.status }
       );
     }
 
     const audioBuffer = await response.arrayBuffer();
+    if (!audioBuffer || audioBuffer.byteLength === 0) {
+      return NextResponse.json(
+        { error: 'ElevenLabs returned an empty sound effect audio file.', code: 'EMPTY_AUDIO' },
+        { status: 502 }
+      );
+    }
+
+    const contentType = response.headers.get('content-type') || 'audio/mpeg';
     const base64Audio = Buffer.from(audioBuffer).toString('base64');
-    const audioDataUrl = `data:audio/mpeg;base64,${base64Audio}`;
+    const audioDataUrl = `data:${contentType.split(';')[0]};base64,${base64Audio}`;
     const generationDuration = (Date.now() - startTime) / 1000;
+
+    logProviderEvent({
+      requestId,
+      route: '/api/sound-effects/generate',
+      provider: 'elevenlabs_sfx',
+      status: 200,
+      elapsedMs: Date.now() - startTime,
+      modelId: usedModel,
+    });
 
     return NextResponse.json({
       success: true,
@@ -151,10 +151,19 @@ export async function POST(req: NextRequest) {
     const message = error instanceof Error ? error.message : 'Unknown server error';
     const isAbort = error instanceof Error && error.name === 'AbortError';
 
+    logProviderEvent({
+      requestId,
+      route: '/api/sound-effects/generate',
+      provider: 'elevenlabs_sfx',
+      status: isAbort ? 504 : 500,
+      elapsedMs: Date.now() - startTime,
+      code: isAbort ? 'TIMEOUT' : 'INTERNAL_ERROR',
+    });
+
     return NextResponse.json(
       {
         error: isAbort
-          ? 'Sound effect generation timed out after 25s. Please try again with a shorter duration.'
+          ? 'Sound effect generation timed out after 30s. Please try again with a shorter duration.'
           : `Sound effects generation failed: ${message}`,
         code: isAbort ? 'TIMEOUT' : 'INTERNAL_ERROR',
       },

@@ -150,7 +150,19 @@ export default function MusicStudioPage() {
   const [isGenerating, setIsGenerating] = useState(false);
   const [generationStage, setGenerationStage] = useState('');
   const [generationTimeElapsed, setGenerationTimeElapsed] = useState(0);
+  const [generationError, setGenerationError] = useState<string | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const isSubmittingRef = useRef<boolean>(false);
+  const cancelledByUserRef = useRef<boolean>(false);
+  const timedOutRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    return () => {
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort();
+      }
+    };
+  }, []);
 
   // User tracks and projects
   const [recentTracks, setRecentTracks] = useState<GeneratedTrack[]>([]);
@@ -257,27 +269,37 @@ export default function MusicStudioPage() {
 
   // Cancel in-flight generation
   const handleCancelGeneration = () => {
+    cancelledByUserRef.current = true;
     if (abortControllerRef.current) {
       abortControllerRef.current.abort();
       abortControllerRef.current = null;
     }
+    isSubmittingRef.current = false;
     setIsGenerating(false);
     info('Generation Cancelled', 'The audio request was stopped.');
   };
 
   // Trigger Real Music Generation
   const handleGenerate = async () => {
+    if (isSubmittingRef.current) return;
+
     if (!prompt.trim()) {
+      setGenerationError('Please describe the music or song concept you wish to produce.');
       warning('Prompt is empty', 'Please describe the music or song concept you wish to produce.');
       return;
     }
 
+    isSubmittingRef.current = true;
+    cancelledByUserRef.current = false;
+    timedOutRef.current = false;
+    setGenerationError(null);
     setIsGenerating(true);
     const controller = new AbortController();
     abortControllerRef.current = controller;
 
     // Safety timeout: abort client request after 90s so deep models finish without hanging indefinitely
     const timeoutId = setTimeout(() => {
+      timedOutRef.current = true;
       controller.abort();
     }, 90000);
 
@@ -325,10 +347,27 @@ export default function MusicStudioPage() {
 
       clearTimeout(timeoutId);
 
-      const data = await response.json();
+      const rawText = await response.text();
+      let data: Record<string, unknown> = {};
+      try {
+        data = rawText ? JSON.parse(rawText) : {};
+      } catch {
+        data = {};
+      }
 
       if (!response.ok) {
-        throw new Error(data.error || 'Failed to generate music');
+        const errMsg =
+          (typeof data.error === 'string' && data.error) ||
+          (rawText && !rawText.trim().startsWith('<') ? rawText.slice(0, 200) : '') ||
+          `Music generation failed with HTTP status ${response.status}.`;
+        throw new Error(errMsg);
+      }
+
+      if (!data.success || typeof data.audioUrl !== 'string' || !data.audioUrl.trim()) {
+        throw new Error(
+          (typeof data.error === 'string' && data.error) ||
+            'The server finished without returning a playable audio file.'
+        );
       }
 
       const generationTimeSeconds = (Date.now() - startTime) / 1000;
@@ -346,13 +385,13 @@ export default function MusicStudioPage() {
         instrumentation: selectedInstruments,
         tempo: selectedTempo,
         creationMode,
-        lyrics: !isInstrumental ? (creationMode === 'structured' ? payload.lyrics as string : lyrics) : undefined,
+        lyrics: !isInstrumental ? (creationMode === 'structured' ? (payload.lyrics as string) : lyrics) : undefined,
         vocalStyle: !isInstrumental ? vocalStyle : undefined,
         vocalGender: !isInstrumental ? vocalGender : undefined,
         language: !isInstrumental ? language : undefined,
         forceInstrumental: isInstrumental,
-        durationMs: data.durationMs || durationSec * 1000,
-        modelId: data.modelId || 'music_v2_5',
+        durationMs: Number(data.durationMs) || durationSec * 1000,
+        modelId: typeof data.modelId === 'string' ? data.modelId : 'music_v2_5',
         provider: 'elevenlabs',
         audioUrl: data.audioUrl,
         createdAt: Date.now(),
@@ -376,13 +415,25 @@ export default function MusicStudioPage() {
       play({ type: 'track', item: newTrack });
     } catch (err: unknown) {
       clearTimeout(timeoutId);
-      if (err instanceof DOMException && err.name === 'AbortError') {
-        error('Timeout / Cancelled', 'Generation was cancelled or took longer than 45 seconds.');
+      const isAbort =
+        (err instanceof DOMException && err.name === 'AbortError') ||
+        (err instanceof Error && err.name === 'AbortError');
+
+      if (isAbort) {
+        if (cancelledByUserRef.current) {
+          setGenerationError('Generation cancelled.');
+        } else {
+          const timeoutMsg = 'Music generation timed out after 90 seconds. Please retry with a shorter duration.';
+          setGenerationError(timeoutMsg);
+          error('Request Timed Out', timeoutMsg);
+        }
       } else {
         const message = err instanceof Error ? err.message : 'Generation failed';
+        setGenerationError(message);
         error('Generation Error', message);
       }
     } finally {
+      isSubmittingRef.current = false;
       setIsGenerating(false);
       abortControllerRef.current = null;
     }
@@ -827,6 +878,14 @@ export default function MusicStudioPage() {
                 </div>
               </div>
 
+              {/* Error Banner */}
+              {generationError && (
+                <div className="p-3.5 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/50 text-xs text-rose-700 dark:text-rose-300 flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-500" />
+                  <p className="leading-relaxed flex-1">{generationError}</p>
+                </div>
+              )}
+
               {/* Big Generate Button */}
               <button
                 type="button"
@@ -875,7 +934,7 @@ export default function MusicStudioPage() {
                     {generationStage}
                   </p>
                   <p className="text-[10px] text-center text-slate-400 font-mono">
-                    Elapsed: {generationTimeElapsed}s (Timeout cap: 45s)
+                    Elapsed: {generationTimeElapsed}s (Timeout cap: 90s)
                   </p>
                 </div>
               )}

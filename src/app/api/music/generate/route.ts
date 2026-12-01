@@ -1,9 +1,18 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { Buffer } from 'buffer';
+import crypto from 'crypto';
+import {
+  getElevenLabsApiKey,
+  parseElevenLabsError,
+  logProviderEvent,
+} from '@/lib/elevenlabs';
+
+export const dynamic = 'force-dynamic';
+export const maxDuration = 60;
 
 /**
- * Helper to condense prompts for the ElevenLabs Sound Generation fallback engine
- * Strict requirement: text must be <= 440 characters to avoid HTTP 400 text_too_long
+ * Helper to condense prompts for the ElevenLabs Sound Generation fallback engine.
+ * Strict requirement: text must be <= 440 characters to avoid HTTP 400 text_too_long.
  */
 function buildAcousticFallbackPrompt(params: {
   title?: string;
@@ -44,7 +53,6 @@ function buildAcousticFallbackPrompt(params: {
     return base.length > 420 ? base.substring(0, 417) + '...' : base;
   }
 
-  // Extract a concise vocal lyric snippet / hook from user lyrics if provided
   let lyricHook = '';
   if (lyrics && lyrics.trim()) {
     const cleanLines = lyrics
@@ -70,12 +78,58 @@ function buildAcousticFallbackPrompt(params: {
   return combined;
 }
 
+/**
+ * Normalizes UI composition plan chunks into ElevenLabs /v1/music official schema.
+ */
+function normalizeCompositionPlan(
+  rawPlan: Record<string, unknown>,
+  fallbackStyle: string
+): Record<string, unknown> {
+  const rawSections = Array.isArray(rawPlan.sections) ? rawPlan.sections : [];
+  const normalizedSections = rawSections.map((sec: Record<string, unknown>, index: number) => {
+    if (typeof sec.section_name === 'string') {
+      return sec;
+    }
+    const sectionName = typeof sec.name === 'string' && sec.name.trim() ? sec.name.trim() : `Section ${index + 1}`;
+    const styleStr = typeof sec.style === 'string' && sec.style.trim() ? sec.style.trim() : fallbackStyle;
+    const lyricsStr = typeof sec.lyrics === 'string' ? sec.lyrics : '';
+    const lines = lyricsStr
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean);
+    const durationMs = Math.max(3000, Math.min(120000, Number(sec.duration_ms) || 5000));
+
+    return {
+      section_name: sectionName,
+      duration_ms: durationMs,
+      positive_local_styles: styleStr
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean),
+      negative_local_styles: [],
+      lines,
+    };
+  });
+
+  return {
+    positive_global_styles: Array.isArray(rawPlan.positive_global_styles)
+      ? rawPlan.positive_global_styles
+      : fallbackStyle
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean),
+    negative_global_styles: Array.isArray(rawPlan.negative_global_styles)
+      ? rawPlan.negative_global_styles
+      : [],
+    sections: normalizedSections,
+  };
+}
+
 export async function POST(req: NextRequest) {
   const controller = new AbortController();
-  // Server-side safety timeout: 90s to accommodate deep ElevenLabs music models without hanging indefinitely
   const timeoutId = setTimeout(() => controller.abort(), 90000);
-
   const startTime = Date.now();
+  const requestId = crypto.randomUUID().slice(0, 8);
 
   try {
     const body = await req.json();
@@ -86,20 +140,27 @@ export async function POST(req: NextRequest) {
       mood = 'Euphoric & Energetic',
       instrumentation = [],
       tempo = '124 BPM',
-      creationMode = 'full_song', // 'full_song' | 'custom_song' | 'instrumental' | 'structured'
+      creationMode = 'full_song',
       lyrics,
       vocalStyle = 'Soaring & Anthemic',
       vocalGender = 'Female Vocals (Soprano / Warm)',
       language = 'English',
-      durationMs = 30000, // default 30s
+      durationMs = 30000,
       additionalInstructions,
       compositionPlan,
     } = body;
 
-    // Validate server environment
-    const apiKey = (process.env.ELEVENLABS_API_KEY || process.env.ELEVEN_LABS_API_KEY)?.trim();
+    const apiKey = getElevenLabsApiKey();
     if (!apiKey) {
       clearTimeout(timeoutId);
+      logProviderEvent({
+        requestId,
+        route: '/api/music/generate',
+        provider: 'elevenlabs',
+        status: 500,
+        elapsedMs: Date.now() - startTime,
+        code: 'MISSING_API_KEY',
+      });
       return NextResponse.json(
         {
           error: 'ElevenLabs API key is not configured on the server. Please add ELEVENLABS_API_KEY in your deployment environment.',
@@ -109,8 +170,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Validate prompt/lyrics inputs
-    const effectivePrompt = (prompt || title || (lyrics ? `Song with lyrics: ${lyrics.substring(0, 60)}` : '')).trim();
+    const effectivePrompt = (prompt || title || (lyrics ? `Song with lyrics: ${String(lyrics).substring(0, 60)}` : '')).trim();
     if (!effectivePrompt) {
       clearTimeout(timeoutId);
       return NextResponse.json(
@@ -121,7 +181,6 @@ export async function POST(req: NextRequest) {
 
     const isInstrumental = creationMode === 'instrumental';
 
-    // Construct full high-fidelity prompt for the official ElevenLabs Music API
     let enhancedPrompt = effectivePrompt;
     const attributes: string[] = [];
     if (genre) attributes.push(`Genre: ${genre}`);
@@ -135,8 +194,8 @@ export async function POST(req: NextRequest) {
       attributes.push(`Vocal delivery: ${vocalStyle}`);
       attributes.push(`Vocalist: ${vocalGender}`);
       if (language && language !== 'English') attributes.push(`Language: ${language}`);
-      if (lyrics && lyrics.trim()) {
-        enhancedPrompt = `${enhancedPrompt}\n\nSong Lyrics:\n${lyrics.trim()}`;
+      if (lyrics && String(lyrics).trim()) {
+        enhancedPrompt = `${enhancedPrompt}\n\nSong Lyrics:\n${String(lyrics).trim()}`;
       } else {
         enhancedPrompt = `${enhancedPrompt}. Include complete singing vocal melodies and lyrics throughout the arrangement.`;
       }
@@ -144,68 +203,98 @@ export async function POST(req: NextRequest) {
       attributes.push('Pure instrumental arrangement, absolutely no vocals');
     }
 
-    if (additionalInstructions && additionalInstructions.trim()) {
-      attributes.push(`Notes: ${additionalInstructions.trim()}`);
+    if (additionalInstructions && String(additionalInstructions).trim()) {
+      attributes.push(`Notes: ${String(additionalInstructions).trim()}`);
     }
 
     if (attributes.length > 0) {
       enhancedPrompt = `${enhancedPrompt}\n[Production Notes: ${attributes.join(' | ')}]`;
     }
 
-    // Clamp duration between 5s and 180s
     const clampedDuration = Math.max(5000, Math.min(180000, Number(durationMs) || 30000));
 
-    let response: Response;
-    let usedModel = 'music_v2_5';
-
-    // 1. Attempt Official ElevenLabs Music API (/v1/music)
-    const requestBody: Record<string, unknown> = {
-      model_id: 'music_v2_5',
-      music_length_ms: clampedDuration,
-      force_instrumental: isInstrumental,
-    };
+    // 1. Attempt Official ElevenLabs Music API (/v1/music) with model fallback
+    const musicModels = ['music_v2_5', 'music_v2', 'music_v1'];
+    const baseRequestBody: Record<string, unknown> = {};
 
     if (compositionPlan && typeof compositionPlan === 'object') {
-      requestBody.composition_plan = compositionPlan;
+      baseRequestBody.composition_plan = normalizeCompositionPlan(
+        compositionPlan as Record<string, unknown>,
+        `${genre}, ${mood}`
+      );
     } else {
-      requestBody.prompt = enhancedPrompt;
+      baseRequestBody.prompt = enhancedPrompt.slice(0, 4100);
+      baseRequestBody.music_length_ms = clampedDuration;
+      baseRequestBody.force_instrumental = isInstrumental;
     }
 
-    response = await fetch('https://api.elevenlabs.io/v1/music', {
-      method: 'POST',
-      headers: {
-        'xi-api-key': apiKey,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(requestBody),
-      signal: controller.signal,
-    });
+    let response: Response | null = null;
+    let usedModel = musicModels[0];
+    let errorText = '';
 
-    // If music_v2_5 is not supported on certain accounts, fallback to music_v2
-    if (!response.ok && response.status === 400) {
-      const errText = await response.clone().text();
-      if (errText.includes('model_id') || errText.includes('music_v2_5')) {
-        requestBody.model_id = 'music_v2';
-        usedModel = 'music_v2';
-        response = await fetch('https://api.elevenlabs.io/v1/music', {
-          method: 'POST',
-          headers: {
-            'xi-api-key': apiKey,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify(requestBody),
-          signal: controller.signal,
-        });
+    for (const candidateModel of musicModels) {
+      usedModel = candidateModel;
+      response = await fetch('https://api.elevenlabs.io/v1/music', {
+        method: 'POST',
+        headers: {
+          'xi-api-key': apiKey,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ ...baseRequestBody, model_id: candidateModel }),
+        signal: controller.signal,
+      });
+
+      if (response.ok) {
+        break;
+      }
+
+      errorText = await response.text();
+      const isModelIssue =
+        (response.status === 400 || response.status === 422) &&
+        (errorText.includes('model_id') || errorText.includes(candidateModel));
+
+      if (!isModelIssue) {
+        break;
       }
     }
 
-    // If Official Music API Succeeded
+    if (!response) {
+      throw new Error('No response received from ElevenLabs Music API');
+    }
+
+    // If Official Music API succeeded
     if (response.ok) {
       clearTimeout(timeoutId);
       const audioBuffer = await response.arrayBuffer();
+      if (!audioBuffer || audioBuffer.byteLength === 0) {
+        logProviderEvent({
+          requestId,
+          route: '/api/music/generate',
+          provider: 'elevenlabs_music',
+          status: 502,
+          elapsedMs: Date.now() - startTime,
+          modelId: usedModel,
+          code: 'EMPTY_AUDIO',
+        });
+        return NextResponse.json(
+          { error: 'ElevenLabs Music API returned an empty audio stream.', code: 'EMPTY_AUDIO' },
+          { status: 502 }
+        );
+      }
+
+      const contentType = response.headers.get('content-type') || 'audio/mpeg';
       const base64Audio = Buffer.from(audioBuffer).toString('base64');
-      const audioDataUrl = `data:audio/mpeg;base64,${base64Audio}`;
+      const audioDataUrl = `data:${contentType.split(';')[0]};base64,${base64Audio}`;
       const elapsedSeconds = Number(((Date.now() - startTime) / 1000).toFixed(2));
+
+      logProviderEvent({
+        requestId,
+        route: '/api/music/generate',
+        provider: 'elevenlabs_music',
+        status: 200,
+        elapsedMs: Date.now() - startTime,
+        modelId: usedModel,
+      });
 
       return NextResponse.json({
         success: true,
@@ -226,23 +315,21 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    // Read provider error
-    const errorText = await response.text();
-    let errorJson: { detail?: { code?: string; message?: string; status?: string } | string } = {};
-    try {
-      errorJson = JSON.parse(errorText);
-    } catch (_) {}
+    const parsedMusicErr = parseElevenLabsError(response.status, errorText);
+    logProviderEvent({
+      requestId,
+      route: '/api/music/generate',
+      provider: 'elevenlabs_music',
+      status: response.status,
+      elapsedMs: Date.now() - startTime,
+      modelId: usedModel,
+      code: parsedMusicErr.code,
+    });
 
-    const detailObj = typeof errorJson.detail === 'object' ? errorJson.detail : null;
-    const isPaidPlanRequired =
-      response.status === 402 ||
-      detailObj?.code === 'paid_plan_required' ||
-      (typeof errorJson.detail === 'string' && errorJson.detail.includes('paid plan'));
-
-    // 2. Intelligent Free-Tier Engine Fallback:
-    // When the ElevenLabs Music API is restricted to paid subscriptions (HTTP 402),
-    // use ElevenLabs Sound Generation API with carefully condensed prompt under 440 chars.
-    if (isPaidPlanRequired) {
+    // 2. Free-Tier Engine Fallback:
+    // When /v1/music is restricted to paid plans (402 paid_plan_required),
+    // fall back to /v1/sound-generation and explicitly surface any fallback error.
+    if (parsedMusicErr.isPaidPlanRequired && !parsedMusicErr.isQuotaExceeded) {
       const acousticPrompt = buildAcousticFallbackPrompt({
         title,
         genre,
@@ -258,52 +345,74 @@ export async function POST(req: NextRequest) {
       });
 
       const durationSeconds = Math.max(3.0, Math.min(15.0, Math.round(clampedDuration / 1000)));
+      const sfxModels = ['eleven_text_to_sound_v3', 'eleven_text_to_sound_v2'];
+      let sfxResponse: Response | null = null;
+      let usedSfxModel = sfxModels[0];
+      let sfxErrorText = '';
 
-      let sfxResponse = await fetch('https://api.elevenlabs.io/v1/sound-generation', {
-        method: 'POST',
-        headers: {
-          'xi-api-key': apiKey,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          text: acousticPrompt,
-          duration_seconds: durationSeconds,
-          prompt_influence: 0.4,
-          model_id: 'eleven_text_to_sound_v3',
-        }),
-        signal: controller.signal,
-      });
+      for (const candidateSfxModel of sfxModels) {
+        usedSfxModel = candidateSfxModel;
+        sfxResponse = await fetch('https://api.elevenlabs.io/v1/sound-generation', {
+          method: 'POST',
+          headers: {
+            'xi-api-key': apiKey,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            text: acousticPrompt,
+            duration_seconds: durationSeconds,
+            prompt_influence: 0.4,
+            model_id: candidateSfxModel,
+          }),
+          signal: controller.signal,
+        });
 
-      let usedSfxModel = 'eleven_text_to_sound_v3';
+        if (sfxResponse.ok) {
+          break;
+        }
 
-      // If eleven_text_to_sound_v3 is not available on this tier, fallback to eleven_text_to_sound_v2
-      if (!sfxResponse.ok && sfxResponse.status === 400) {
-        const errCheck = await sfxResponse.clone().text();
-        if (errCheck.includes('model_id') || errCheck.includes('eleven_text_to_sound_v3')) {
-          sfxResponse = await fetch('https://api.elevenlabs.io/v1/sound-generation', {
-            method: 'POST',
-            headers: {
-              'xi-api-key': apiKey,
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({
-              text: acousticPrompt,
-              duration_seconds: durationSeconds,
-              prompt_influence: 0.4,
-              model_id: 'eleven_text_to_sound_v2',
-            }),
-            signal: controller.signal,
-          });
-          usedSfxModel = 'eleven_text_to_sound_v2';
+        sfxErrorText = await sfxResponse.text();
+        const isSfxModelIssue =
+          (sfxResponse.status === 400 || sfxResponse.status === 422) &&
+          (sfxErrorText.includes('model_id') || sfxErrorText.includes(candidateSfxModel));
+
+        if (!isSfxModelIssue) {
+          break;
         }
       }
 
-      if (sfxResponse.ok) {
+      if (sfxResponse && sfxResponse.ok) {
         clearTimeout(timeoutId);
         const audioBuffer = await sfxResponse.arrayBuffer();
+        if (!audioBuffer || audioBuffer.byteLength === 0) {
+          logProviderEvent({
+            requestId,
+            route: '/api/music/generate',
+            provider: 'elevenlabs_sfx_fallback',
+            status: 502,
+            elapsedMs: Date.now() - startTime,
+            modelId: usedSfxModel,
+            code: 'EMPTY_AUDIO',
+          });
+          return NextResponse.json(
+            { error: 'ElevenLabs Audio Engine returned empty audio data.', code: 'EMPTY_AUDIO' },
+            { status: 502 }
+          );
+        }
+
+        const contentType = sfxResponse.headers.get('content-type') || 'audio/mpeg';
         const base64Audio = Buffer.from(audioBuffer).toString('base64');
-        const audioDataUrl = `data:audio/mpeg;base64,${base64Audio}`;
+        const audioDataUrl = `data:${contentType.split(';')[0]};base64,${base64Audio}`;
         const elapsedSeconds = Number(((Date.now() - startTime) / 1000).toFixed(2));
+
+        logProviderEvent({
+          requestId,
+          route: '/api/music/generate',
+          provider: 'elevenlabs_sfx_fallback',
+          status: 200,
+          elapsedMs: Date.now() - startTime,
+          modelId: usedSfxModel,
+        });
 
         return NextResponse.json({
           success: true,
@@ -324,49 +433,57 @@ export async function POST(req: NextRequest) {
           note: 'Synthesized with ElevenLabs Audio Engine (Free Tier Compatible)',
         });
       }
+
+      // Surface the REAL fallback failure instead of swallowing it behind the /v1/music 402!
+      clearTimeout(timeoutId);
+      const parsedSfxErr = parseElevenLabsError(sfxResponse ? sfxResponse.status : 502, sfxErrorText);
+      logProviderEvent({
+        requestId,
+        route: '/api/music/generate',
+        provider: 'elevenlabs_sfx_fallback',
+        status: parsedSfxErr.status,
+        elapsedMs: Date.now() - startTime,
+        modelId: usedSfxModel,
+        code: parsedSfxErr.code,
+      });
+
+      return NextResponse.json(
+        {
+          error: parsedSfxErr.message,
+          code: parsedSfxErr.code,
+          rawStatus: sfxResponse?.status ?? 502,
+        },
+        { status: parsedSfxErr.status }
+      );
     }
 
     clearTimeout(timeoutId);
-
-    // Specific error messages
-    if (response.status === 401) {
-      return NextResponse.json(
-        {
-          error: 'Invalid ElevenLabs API key. Please verify ELEVENLABS_API_KEY in your environment configuration.',
-          code: 'UNAUTHORIZED',
-        },
-        { status: 401 }
-      );
-    }
-    if (response.status === 429) {
-      return NextResponse.json(
-        {
-          error: 'ElevenLabs rate limit or character quota reached. Please wait 60 seconds before trying again.',
-          code: 'RATE_LIMIT_EXCEEDED',
-        },
-        { status: 429 }
-      );
-    }
-
-    const message =
-      typeof errorJson.detail === 'string'
-        ? errorJson.detail
-        : detailObj?.message ||
-          `ElevenLabs API returned status ${response.status}: ${errorText.substring(0, 200)}`;
-
     return NextResponse.json(
-      { error: message, code: 'PROVIDER_ERROR', rawStatus: response.status },
-      { status: response.status }
+      {
+        error: parsedMusicErr.message,
+        code: parsedMusicErr.code,
+        rawStatus: response.status,
+      },
+      { status: parsedMusicErr.status }
     );
   } catch (error: unknown) {
     clearTimeout(timeoutId);
     const message = error instanceof Error ? error.message : 'Unknown server error';
     const isAbort = error instanceof Error && error.name === 'AbortError';
 
+    logProviderEvent({
+      requestId,
+      route: '/api/music/generate',
+      provider: 'elevenlabs',
+      status: isAbort ? 504 : 500,
+      elapsedMs: Date.now() - startTime,
+      code: isAbort ? 'TIMEOUT' : 'INTERNAL_ERROR',
+    });
+
     return NextResponse.json(
       {
         error: isAbort
-          ? 'Music generation request timed out after 45s. Please retry with a shorter duration.'
+          ? 'Music generation request timed out after 90s. Please retry with a shorter duration.'
           : `Internal music generation error: ${message}`,
         code: isAbort ? 'TIMEOUT' : 'INTERNAL_ERROR',
       },

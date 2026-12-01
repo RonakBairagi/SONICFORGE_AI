@@ -23,6 +23,7 @@ import {
   Clock,
   FolderKanban,
   Copy,
+  AlertCircle,
 } from 'lucide-react';
 import { AppShell } from '@/components/layout/AppShell';
 import { useAuth } from '@/context/AuthContext';
@@ -111,8 +112,19 @@ export default function SoundEffectsStudioPage() {
 
   const [isGenerating, setIsGenerating] = useState(false);
   const [generationTimeElapsed, setGenerationTimeElapsed] = useState(0);
+  const [generationError, setGenerationError] = useState<string | null>(null);
   const [recentSfx, setRecentSfx] = useState<GeneratedSoundEffect[]>([]);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const isSubmittingRef = useRef<boolean>(false);
+  const cancelledByUserRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    return () => {
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort();
+      }
+    };
+  }, []);
 
   const uid = user ? user.uid : 'guest';
 
@@ -144,10 +156,12 @@ export default function SoundEffectsStudioPage() {
   };
 
   const handleCancelSFX = () => {
+    cancelledByUserRef.current = true;
     if (abortControllerRef.current) {
       abortControllerRef.current.abort();
       abortControllerRef.current = null;
     }
+    isSubmittingRef.current = false;
     setIsGenerating(false);
     info('Generation Cancelled', 'Sound effect rendering was stopped.');
   };
@@ -163,19 +177,25 @@ export default function SoundEffectsStudioPage() {
   };
 
   const handleGenerateSFX = async () => {
+    if (isSubmittingRef.current) return;
+
     if (!prompt.trim()) {
+      setGenerationError('Describe the sound effect you wish to generate.');
       warning('Prompt is empty', 'Describe the sound effect you wish to generate.');
       return;
     }
 
+    isSubmittingRef.current = true;
+    cancelledByUserRef.current = false;
+    setGenerationError(null);
     setIsGenerating(true);
     const controller = new AbortController();
     abortControllerRef.current = controller;
 
-    // Strict 28s client timeout guard
+    // Strict 32s client timeout guard matching server 30s guard
     const timeoutId = setTimeout(() => {
       controller.abort();
-    }, 28000);
+    }, 32000);
 
     const startTime = Date.now();
     const activeProject = projects.find((p) => p.id === selectedProjectId);
@@ -204,12 +224,28 @@ export default function SoundEffectsStudioPage() {
           signal: controller.signal,
         });
 
-        if (!response.ok) {
-          const errData = await response.json().catch(() => ({}));
-          throw new Error(errData.error || `Failed to render take ${takeIndex + 1}`);
+        const rawText = await response.text();
+        let data: Record<string, unknown> = {};
+        try {
+          data = rawText ? JSON.parse(rawText) : {};
+        } catch {
+          data = {};
         }
 
-        const data = await response.json();
+        if (!response.ok) {
+          const errMsg =
+            (typeof data.error === 'string' && data.error) ||
+            `Failed to render take ${takeIndex + 1} (HTTP ${response.status})`;
+          throw new Error(errMsg);
+        }
+
+        if (!data.success || typeof data.audioUrl !== 'string' || !data.audioUrl.trim()) {
+          throw new Error(
+            (typeof data.error === 'string' && data.error) ||
+              'Server completed without returning playable sound effect audio.'
+          );
+        }
+
         const takeDuration = (Date.now() - startTime) / 1000;
         const takeSuffix = batchCount > 1 ? ` (Take ${takeIndex + 1})` : '';
 
@@ -219,10 +255,10 @@ export default function SoundEffectsStudioPage() {
           title: `${prompt.split('.')[0].substring(0, 32)}${takeSuffix}`.trim() || 'Sound Effect',
           prompt,
           category: selectedCategory,
-          durationSeconds: data.durationSeconds || durationSeconds,
+          durationSeconds: Number(data.durationSeconds) || durationSeconds,
           promptInfluence: currentInfluence,
           loop,
-          modelId: data.modelId || 'eleven_text_to_sound_v3',
+          modelId: typeof data.modelId === 'string' ? data.modelId : 'eleven_text_to_sound_v3',
           provider: 'elevenlabs',
           audioUrl: data.audioUrl,
           createdAt: Date.now() + takeIndex,
@@ -251,16 +287,24 @@ export default function SoundEffectsStudioPage() {
       }
     } catch (err: unknown) {
       clearTimeout(timeoutId);
-      if (err instanceof DOMException && err.name === 'AbortError') {
-        error(
-          'Timeout or Cancelled',
-          'Sound effect rendering was cancelled or exceeded safety timeout. System recovered cleanly.'
-        );
+      const isAbort =
+        (err instanceof DOMException && err.name === 'AbortError') ||
+        (err instanceof Error && err.name === 'AbortError');
+      if (isAbort) {
+        if (cancelledByUserRef.current) {
+          setGenerationError('Sound effect rendering cancelled.');
+        } else {
+          const timeoutMsg = 'Sound effect rendering exceeded 32s safety timeout. System recovered cleanly.';
+          setGenerationError(timeoutMsg);
+          error('Request Timed Out', timeoutMsg);
+        }
       } else {
         const message = err instanceof Error ? err.message : 'SFX generation failed';
+        setGenerationError(message);
         error('Sound Effect Error', message);
       }
     } finally {
+      isSubmittingRef.current = false;
       setIsGenerating(false);
       abortControllerRef.current = null;
     }
@@ -508,6 +552,14 @@ export default function SoundEffectsStudioPage() {
                   <span className="font-mono text-emerald-600 dark:text-emerald-400">25s Safety Guard</span>
                 </div>
               </div>
+
+              {/* Error Banner */}
+              {generationError && (
+                <div className="p-3.5 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/50 text-xs text-rose-700 dark:text-rose-300 flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-500" />
+                  <p className="leading-relaxed flex-1">{generationError}</p>
+                </div>
+              )}
 
               {/* Generate SFX Button */}
               <button

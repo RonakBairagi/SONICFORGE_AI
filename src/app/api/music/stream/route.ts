@@ -1,6 +1,20 @@
 import { NextRequest } from 'next/server';
+import crypto from 'crypto';
+import {
+  getElevenLabsApiKey,
+  parseElevenLabsError,
+  logProviderEvent,
+} from '@/lib/elevenlabs';
+
+export const dynamic = 'force-dynamic';
+export const maxDuration = 60;
 
 export async function POST(req: NextRequest) {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 90000);
+  const startTime = Date.now();
+  const requestId = crypto.randomUUID().slice(0, 8);
+
   try {
     const body = await req.json();
     const {
@@ -16,16 +30,17 @@ export async function POST(req: NextRequest) {
       durationMs = 30000,
     } = body;
 
-    const apiKey = (process.env.ELEVENLABS_API_KEY || process.env.ELEVEN_LABS_API_KEY)?.trim();
+    const apiKey = getElevenLabsApiKey();
     if (!apiKey) {
-      return new Response(JSON.stringify({ error: 'Missing ElevenLabs API key' }), {
+      clearTimeout(timeoutId);
+      return new Response(JSON.stringify({ error: 'Missing ElevenLabs API key', code: 'MISSING_API_KEY' }), {
         status: 500,
         headers: { 'Content-Type': 'application/json' },
       });
     }
 
     const isInstrumental = creationMode === 'instrumental';
-    let enhancedPrompt = prompt ? prompt.trim() : 'Upbeat energetic soundtrack';
+    let enhancedPrompt = prompt ? String(prompt).trim() : 'Upbeat energetic soundtrack';
     const attributes: string[] = [];
     if (genre) attributes.push(`Genre: ${genre}`);
     if (mood) attributes.push(`Mood: ${mood}`);
@@ -37,8 +52,8 @@ export async function POST(req: NextRequest) {
     if (!isInstrumental) {
       attributes.push(`Vocals: ${vocalStyle || 'Singing'}`);
       if (vocalGender) attributes.push(`Vocalist: ${vocalGender}`);
-      if (lyrics && lyrics.trim()) {
-        enhancedPrompt = `${enhancedPrompt}\nLyrics:\n${lyrics.trim()}`;
+      if (lyrics && String(lyrics).trim()) {
+        enhancedPrompt = `${enhancedPrompt}\nLyrics:\n${String(lyrics).trim()}`;
       }
     }
 
@@ -48,8 +63,6 @@ export async function POST(req: NextRequest) {
 
     const clampedDuration = Math.max(5000, Math.min(180000, Number(durationMs) || 30000));
 
-    // Call official ElevenLabs Streaming endpoint
-    // POST https://api.elevenlabs.io/v1/music/stream
     const streamRes = await fetch('https://api.elevenlabs.io/v1/music/stream', {
       method: 'POST',
       headers: {
@@ -57,36 +70,64 @@ export async function POST(req: NextRequest) {
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
-        prompt: enhancedPrompt,
+        prompt: enhancedPrompt.slice(0, 4100),
         music_length_ms: clampedDuration,
         force_instrumental: isInstrumental,
         model_id: 'music_v2_5',
       }),
+      signal: controller.signal,
     });
 
+    clearTimeout(timeoutId);
+
     if (!streamRes.ok) {
-      const err = await streamRes.text();
-      return new Response(err, {
+      const errText = await streamRes.text();
+      const parsedErr = parseElevenLabsError(streamRes.status, errText);
+      logProviderEvent({
+        requestId,
+        route: '/api/music/stream',
+        provider: 'elevenlabs_music_stream',
         status: streamRes.status,
-        headers: { 'Content-Type': 'application/json' },
+        elapsedMs: Date.now() - startTime,
+        code: parsedErr.code,
       });
+      return new Response(
+        JSON.stringify({ error: parsedErr.message, code: parsedErr.code }),
+        {
+          status: parsedErr.status,
+          headers: { 'Content-Type': 'application/json' },
+        }
+      );
     }
 
-    // Stream raw audio chunks directly to client
+    logProviderEvent({
+      requestId,
+      route: '/api/music/stream',
+      provider: 'elevenlabs_music_stream',
+      status: 200,
+      elapsedMs: Date.now() - startTime,
+    });
+
     return new Response(streamRes.body, {
       status: 200,
       headers: {
-        'Content-Type': 'audio/mpeg',
-        'Transfer-Encoding': 'chunked',
+        'Content-Type': streamRes.headers.get('content-type') || 'audio/mpeg',
         'Cache-Control': 'no-cache',
       },
     });
   } catch (err: unknown) {
+    clearTimeout(timeoutId);
     const message = err instanceof Error ? err.message : 'Streaming error';
-    return new Response(JSON.stringify({ error: message }), {
-      status: 500,
-      headers: { 'Content-Type': 'application/json' },
-    });
+    const isAbort = err instanceof Error && err.name === 'AbortError';
+    return new Response(
+      JSON.stringify({
+        error: isAbort ? 'Music stream timed out after 90s.' : message,
+        code: isAbort ? 'TIMEOUT' : 'INTERNAL_ERROR',
+      }),
+      {
+        status: isAbort ? 504 : 500,
+        headers: { 'Content-Type': 'application/json' },
+      }
+    );
   }
 }
-
