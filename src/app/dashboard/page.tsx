@@ -24,6 +24,8 @@ import {
   Layers,
   BookOpen,
   Zap,
+  HeartHandshake,
+  Cpu,
 } from 'lucide-react';
 import { AppShell } from '@/components/layout/AppShell';
 import { useAuth } from '@/context/AuthContext';
@@ -170,6 +172,20 @@ export default function DashboardPage() {
               >
                 <BotMessageSquare className="w-4 h-4 text-plum-500 dark:text-lavender-300" />
                 <span>Sonic Voice Assistant</span>
+              </Link>
+              <Link
+                href="/companion"
+                className="px-4 py-2.5 rounded-xl glass-panel text-xs font-bold text-charcoal-800 dark:text-lavender-100 hover:border-champagne-400/40 flex items-center gap-2 transition-all"
+              >
+                <HeartHandshake className="w-4 h-4 text-emerald-500" />
+                <span>Wellbeing Companion</span>
+              </Link>
+              <Link
+                href="/sonicpod"
+                className="px-4 py-2.5 rounded-xl glass-panel text-xs font-bold text-charcoal-800 dark:text-lavender-100 hover:border-champagne-400/40 flex items-center gap-2 transition-all"
+              >
+                <Cpu className="w-4 h-4 text-amber-500" />
+                <span>SonicPod Simulator</span>
               </Link>
             </div>
           </div>

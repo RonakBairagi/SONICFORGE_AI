@@ -46,6 +46,18 @@ service cloud.firestore {
       allow update, delete: if isAuthenticated() && resource.data.userId == request.auth.uid;
     }
 
+    // 6. Wellbeing Companion Music Preferences (User-scoped, opt-in only)
+    match /companion_preferences/{userId} {
+      allow read, write: if isOwner(userId);
+    }
+
+    // 7. Wellbeing Companion Recommendation Feedback (User-scoped, deletable)
+    match /companion_feedback/{feedbackId} {
+      allow read: if isAuthenticated() && resource.data.userId == request.auth.uid;
+      allow create: if isAuthenticated() && request.resource.data.userId == request.auth.uid;
+      allow update, delete: if isAuthenticated() && resource.data.userId == request.auth.uid;
+    }
+
     // Default deny all other collections
     match /{document=**} {
       allow read, write: if false;

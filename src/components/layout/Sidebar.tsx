@@ -25,6 +25,8 @@ import {
   ChevronRight,
   Sun,
   Moon,
+  HeartHandshake,
+  Cpu,
 } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { useTheme } from '@/context/ThemeContext';
@@ -50,6 +52,8 @@ export const NAV_GROUPS: NavGroup[] = [
       { name: 'Sound Effects Studio', href: '/sfx', icon: Volume2 },
       { name: 'Neural Stem Lab', href: '/stems', icon: Disc3, badge: 'AI' },
       { name: 'Sonic Loop Lab', href: '/loop-lab', icon: Layers, badge: 'Mixer' },
+      { name: 'Wellbeing Companion', href: '/companion', icon: HeartHandshake, badge: 'New' },
+      { name: 'SonicPod Simulator', href: '/sonicpod', icon: Cpu, badge: 'Concept' },
     ],
   },
   {
