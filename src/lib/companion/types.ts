@@ -25,17 +25,37 @@ export interface SafetyAssessment {
 
 export type TempoPreference = 'slow' | 'medium' | 'upbeat' | 'any';
 export type EnergyPreference = 'low' | 'moderate' | 'high' | 'any';
+export type IntentAction =
+  | 'recommend'
+  | 'play_existing'
+  | 'generate_original'
+  | 'open_tool'
+  | 'support_only';
+
+export interface EraConstraint {
+  label: string;
+  startYear: number;
+  endYear: number;
+}
 
 export interface ExtractedMusicPreferences {
   rawQuery: string;
+  normalizedQuery: string;
+  intentAction: IntentAction;
+  targetToolRoute?: string;
   moodLabel: string;
   desiredVibe: 'calming' | 'comforting' | 'uplifting' | 'energetic' | 'melancholic' | 'focused' | 'balanced';
   language: string;
+  requestedLanguages: string[];
+  strictLanguageMatch: boolean;
   genre: string;
   tempo: TempoPreference;
   energy: EnergyPreference;
   listeningContext: string;
   preferredArtist: string;
+  requestedSongTitle?: string;
+  era?: EraConstraint;
+  exclusions: string[];
   instrumentalOnly: boolean;
   searchTerms: string[];
   inferredTags: Array<{ label: string; source: 'explicit' | 'inferred' }>;
@@ -79,6 +99,13 @@ export interface RankedRecommendation extends CatalogTrack {
     discoveryBonus: number;
   };
   explanation: string;
+}
+
+export interface ValidationSummary {
+  passedHardConstraints: boolean;
+  filteredOutCount: number;
+  verifiedMatchCount: number;
+  unverifiedNotice?: string;
 }
 
 export interface ProviderQueryStatus {

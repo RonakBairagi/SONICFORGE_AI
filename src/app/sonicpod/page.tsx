@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
 import Link from 'next/link';
 import {
   Cpu,
@@ -8,6 +8,8 @@ import {
   MicOff,
   Radio,
   Play,
+  Pause,
+  Square,
   ArrowRight,
   ShieldAlert,
   CheckCircle2,
@@ -17,18 +19,50 @@ import {
   Wrench,
   ExternalLink,
   AlertTriangle,
+  Bluetooth,
+  Speaker,
+  Smartphone,
+  RefreshCw,
+  Copy,
+  Unplug,
+  Keyboard,
 } from 'lucide-react';
 import { AppShell } from '@/components/layout/AppShell';
 import { useToast } from '@/context/ToastContext';
 import { useAudioPlayer } from '@/context/AudioPlayerContext';
 import type { SonicPodResponsePayload } from '@/app/api/sonicpod/command/route';
+import type { RankedRecommendation } from '@/lib/companion/types';
+import { SUPPORTED_SPEECH_LANGUAGES } from '@/lib/companion/speech-adapter';
+import { useVoicePipeline } from '@/lib/companion/useVoicePipeline';
+import {
+  summarizeMediaDevices,
+  shouldAcceptPttMediaKey,
+  type AudioDeviceSummary,
+} from '@/lib/sonicpod/device-utils';
+import type { LyricsLookupResult } from '@/lib/companion/lyrics-lookup';
+import { formatTime } from '@/lib/utils';
+
+type AudioWithSinkId = HTMLAudioElement & {
+  setSinkId?: (sinkId: string) => Promise<void>;
+};
+
+interface PairingBundle {
+  code: string;
+  hostToken: string;
+  displayUrl: string;
+  alternateUrls: string[];
+  lanAddresses: string[];
+  qrSvg: string;
+  displayConnected: boolean;
+  connectedClients: number;
+}
 
 const SAMPLE_VOICE_COMMANDS = [
-  'Recommend peaceful music.',
+  'Recommend Bengali songs by Arijit Singh.',
+  'Suggest cheerful Hindi songs from the 1990s.',
   'Play my selected track.',
   'Help me practise an alankar.',
   'Open the AI Music Studio.',
-  'Create a relaxing instrumental.',
 ];
 
 const HARDWARE_BOM_INR = [
@@ -66,75 +100,189 @@ const HARDWARE_BOM_INR = [
 
 export default function SonicPodPage() {
   const { success, warning, error, info } = useToast();
-  const { play, resume, current } = useAudioPlayer();
+  const { resume, current } = useAudioPlayer();
 
-  const [commandInput, setCommandInput] = useState('Recommend peaceful music.');
+  // Command & Simulator State
+  const [commandInput, setCommandInput] = useState('Recommend Bengali songs by Arijit Singh.');
   const [userConsentChecked, setUserConsentChecked] = useState(true);
   const [podState, setPodState] = useState<'idle' | 'listening' | 'processing' | 'responding'>('idle');
-  const [isMicSupported, setIsMicSupported] = useState(false);
   const [result, setResult] = useState<SonicPodResponsePayload | null>(null);
   const [simError, setSimError] = useState<string | null>(null);
   const [isSpeakingReply, setIsSpeakingReply] = useState(false);
 
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const recognitionRef = useRef<any>(null);
+  // Audio Input & Output Device Routing (WS-858 / MZ WS-857)
+  const [inputDevices, setInputDevices] = useState<AudioDeviceSummary[]>([]);
+  const [outputDevices, setOutputDevices] = useState<AudioDeviceSummary[]>([]);
+  const [selectedMicId, setSelectedMicId] = useState('');
+  const [selectedOutputId, setSelectedOutputId] = useState('');
+  const [setSinkSupported, setSetSinkSupported] = useState(false);
+  const [sinkError, setSinkError] = useState<string | null>(null);
+  const [devicePermissionGranted, setDevicePermissionGranted] = useState(false);
+  const [isRefreshingDevices, setIsRefreshingDevices] = useState(false);
 
+  // Optional WS-858 Hardware Media-Key PTT Mapping (Opt-in only)
+  const [enableMediaKeyPtt, setEnableMediaKeyPtt] = useState(false);
+  const lastMediaKeyTsRef = useRef(0);
+
+  // Dedicated SonicPod Audio Playback State (supports real setSinkId)
+  const podAudioRef = useRef<HTMLAudioElement | null>(null);
+  const [activeTrack, setActiveTrack] = useState<RankedRecommendation | null>(null);
+  const [isTrackPlaying, setIsTrackPlaying] = useState(false);
+  const [trackTimeSec, setTrackTimeSec] = useState(0);
+  const [trackDurationSec, setTrackDurationSec] = useState(0);
+  const [activeLyrics, setActiveLyrics] = useState<LyricsLookupResult | null>(null);
+
+  // Phone Companion Display Pairing State
+  const [pairing, setPairing] = useState<PairingBundle | null>(null);
+  const [isCreatingPair, setIsCreatingPair] = useState(false);
+  const pairingRef = useRef<PairingBundle | null>(null);
+  pairingRef.current = pairing;
+  const lastSyncPushRef = useRef(0);
+  const inFlightCommandRef = useRef(false);
+
+  const selectedOutputLabel =
+    outputDevices.find((d) => d.deviceId === selectedOutputId)?.label || 'System Default Speaker';
+  const selectedInputLabel =
+    inputDevices.find((d) => d.deviceId === selectedMicId)?.label || 'System Default Microphone';
+
+  // Sync state snapshot cleanly to any paired Phone Display
+  const pushDisplayUpdate = useCallback(
+    async (patch: Record<string, unknown>) => {
+      const activePair = pairingRef.current;
+      if (!activePair) return;
+      try {
+        await fetch('/api/sonicpod/display', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            code: activePair.code,
+            hostToken: activePair.hostToken,
+            patch,
+          }),
+        });
+      } catch {
+        // Non-blocking sync
+      }
+    },
+    []
+  );
+
+  // Command dispatch ref for voice callback stability
+  const handleSendCommandRef = useRef<(overrideCommand?: string) => Promise<void>>(async () => {});
+
+  const voice = useVoicePipeline({
+    initialLanguage: 'en-IN',
+    selectedDeviceId: selectedMicId || undefined,
+    autoSubmit: true,
+    onFinalTranscript: (transcript) => {
+      setCommandInput(transcript);
+      handleSendCommandRef.current(transcript);
+    },
+  });
+
+  // Keep OLED podState synced with voice pipeline
+  useEffect(() => {
+    if (voice.isListening || voice.state === 'requesting_permission') {
+      setPodState('listening');
+    } else if (voice.isTranscribing) {
+      setPodState('processing');
+    } else if (podState === 'listening') {
+      setPodState('idle');
+    }
+  }, [voice.isListening, voice.isTranscribing, voice.state, podState]);
+
+  const refreshAudioDevices = useCallback(async (requestPermissionFirst: boolean) => {
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.enumerateDevices) {
+      warning('Unsupported Browser', 'Media device enumeration is not supported in this browser.');
+      return;
+    }
+
+    setIsRefreshingDevices(true);
+    try {
+      if (requestPermissionFirst && navigator.mediaDevices.getUserMedia) {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        for (const track of stream.getTracks()) {
+          track.stop();
+        }
+        setDevicePermissionGranted(true);
+      }
+
+      const rawDevices = await navigator.mediaDevices.enumerateDevices();
+      const summary = summarizeMediaDevices(rawDevices);
+      setInputDevices(summary.inputs);
+      setOutputDevices(summary.outputs);
+
+      if (summary.inputs.some((d) => Boolean(d.label) && !d.label.startsWith('Microphone '))) {
+        setDevicePermissionGranted(true);
+      }
+
+      setSelectedMicId((prev) =>
+        prev && summary.inputs.some((i) => i.deviceId === prev) ? prev : summary.suggestedInputId
+      );
+      setSelectedOutputId((prev) =>
+        prev && summary.outputs.some((o) => o.deviceId === prev) ? prev : summary.suggestedOutputId
+      );
+    } catch (err) {
+      const name = err instanceof Error ? err.name : '';
+      if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+        warning(
+          'Permission Needed',
+          'Microphone permission was denied. Allow mic access in browser settings to see WS-858 and output devices.'
+        );
+      } else {
+        warning('Device Scan Notice', 'Could not enumerate audio devices cleanly.');
+      }
+    } finally {
+      setIsRefreshingDevices(false);
+    }
+  }, [warning]);
+
+  // Feature-detect setSinkId & listen for Bluetooth/USB plug-unplug changes
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-    if (SpeechRec) {
-      setIsMicSupported(true);
-      const rec = new SpeechRec();
-      rec.continuous = false;
-      rec.interimResults = false;
-      rec.lang = 'en-IN';
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      rec.onresult = (event: any) => {
-        const transcript = event.results?.[0]?.[0]?.transcript || '';
-        setPodState('idle');
-        if (transcript) {
-          setCommandInput(transcript);
-          handleSendCommand(transcript);
-        }
-      };
-      rec.onerror = () => {
-        setPodState('idle');
-        warning('Mic Notice', 'Could not capture voice. Type a simulated command below.');
-      };
-      rec.onend = () => {
-        setPodState((prev) => (prev === 'listening' ? 'idle' : prev));
-      };
-      recognitionRef.current = rec;
-    }
-    return () => {
-      try {
-        recognitionRef.current?.stop();
-      } catch {
-        // ignore
-      }
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    setSetSinkSupported(
+      typeof HTMLMediaElement !== 'undefined' &&
+        typeof (HTMLMediaElement.prototype as unknown as { setSinkId?: unknown }).setSinkId === 'function'
+    );
 
-  const handleTogglePushToTalk = () => {
-    if (!userConsentChecked) {
-      warning('Consent Required', 'Enable the explicit voice consent switch before activating the simulated mic.');
-      return;
+    refreshAudioDevices(false);
+    const onDeviceChange = () => {
+      refreshAudioDevices(false);
+    };
+    navigator.mediaDevices?.addEventListener?.('devicechange', onDeviceChange);
+    return () => {
+      navigator.mediaDevices?.removeEventListener?.('devicechange', onDeviceChange);
+    };
+  }, [refreshAudioDevices]);
+
+  // Apply sinkId cleanly onto SonicPod playback element whenever user picks a speaker
+  const applyOutputSinkToElement = useCallback(
+    async (el: HTMLAudioElement | null, deviceId: string) => {
+      if (!el || !deviceId) return;
+      const sinkEl = el as AudioWithSinkId;
+      if (typeof sinkEl.setSinkId !== 'function') return;
+      try {
+        await sinkEl.setSinkId(deviceId);
+        setSinkError(null);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unable to switch audio output sink.';
+        setSinkError(`Fell back to system default output (${msg})`);
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (selectedOutputId && podAudioRef.current) {
+      applyOutputSinkToElement(podAudioRef.current, selectedOutputId);
     }
-    if (!isMicSupported || !recognitionRef.current) {
-      info('Text Simulation Mode', 'Browser voice capture is unavailable here — click "Send Simulated Command" instead.');
-      return;
+    if (pairing) {
+      pushDisplayUpdate({
+        outputDeviceLabel: selectedOutputLabel,
+        inputDeviceLabel: selectedInputLabel,
+      });
     }
-    if (podState === 'listening') {
-      recognitionRef.current.stop();
-      setPodState('idle');
-      return;
-    }
-    setSimError(null);
-    setPodState('listening');
-    recognitionRef.current.start();
-  };
+  }, [selectedOutputId, selectedOutputLabel, selectedInputLabel, applyOutputSinkToElement, pairing, pushDisplayUpdate]);
 
   const speakResponse = async (text: string) => {
     setIsSpeakingReply(true);
@@ -145,17 +293,20 @@ export default function SonicPodPage() {
         body: JSON.stringify({ text: text.slice(0, 220), speaker: 'astra', lang: 'en' }),
       });
       if (res.ok) {
-        const data = await res.json();
+        const data = (await res.json()) as { audioUrl?: string };
         if (data.audioUrl) {
-          const audio = new Audio(data.audioUrl);
-          audio.onended = () => setIsSpeakingReply(false);
-          audio.onerror = () => setIsSpeakingReply(false);
-          await audio.play();
+          const replyAudio = new Audio(data.audioUrl);
+          if (selectedOutputId) {
+            await applyOutputSinkToElement(replyAudio, selectedOutputId);
+          }
+          replyAudio.onended = () => setIsSpeakingReply(false);
+          replyAudio.onerror = () => setIsSpeakingReply(false);
+          await replyAudio.play();
           return;
         }
       }
     } catch {
-      // Fallback to browser SpeechSynthesis below
+      // Fallback to SpeechSynthesis below
     }
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       const u = new SpeechSynthesisUtterance(text);
@@ -166,7 +317,165 @@ export default function SonicPodPage() {
     }
   };
 
+  const handleTogglePushToTalk = useCallback(() => {
+    if (!userConsentChecked) {
+      warning('Consent Required', 'Enable the explicit voice consent switch before activating Push-to-Talk.');
+      return;
+    }
+    if (voice.isListening) {
+      voice.stopCapture();
+      return;
+    }
+    setSimError(null);
+    voice.startCapture();
+  }, [userConsentChecked, voice, warning]);
+
+  // Optional opt-in Hardware Media-Key (WS-858 Play/Pause AVRCP) Push-to-Talk Mapping
+  useEffect(() => {
+    if (!enableMediaKeyPtt || typeof window === 'undefined') return;
+
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (!shouldAcceptPttMediaKey(ev.key, lastMediaKeyTsRef.current)) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      lastMediaKeyTsRef.current = Date.now();
+      handleTogglePushToTalk();
+    };
+
+    window.addEventListener('keydown', onKeyDown, true);
+
+    // Override MediaSession play/pause so WS-858 Play/Pause triggers PTT instead of accidentally toggling music
+    const navMedia = typeof navigator !== 'undefined' ? navigator.mediaSession : undefined;
+    const handleMediaSessionPtt = () => {
+      if (!shouldAcceptPttMediaKey('MediaPlayPause', lastMediaKeyTsRef.current)) return;
+      lastMediaKeyTsRef.current = Date.now();
+      handleTogglePushToTalk();
+    };
+    if (navMedia?.setActionHandler) {
+      try {
+        navMedia.setActionHandler('play', handleMediaSessionPtt);
+        navMedia.setActionHandler('pause', handleMediaSessionPtt);
+      } catch {
+        // some browsers ignore MediaSession override when idle
+      }
+    }
+
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      if (navMedia?.setActionHandler) {
+        try {
+          navMedia.setActionHandler('play', null);
+          navMedia.setActionHandler('pause', null);
+        } catch {
+          // ignore
+        }
+      }
+    };
+  }, [enableMediaKeyPtt, handleTogglePushToTalk]);
+
+  const handlePlayRoutedTrack = async (track: RankedRecommendation) => {
+    const audioEl = podAudioRef.current;
+    if (!audioEl || !track.previewUrl) {
+      warning('No Preview Stream', 'This catalogue item only provides an external listening link.');
+      return;
+    }
+
+    if (activeTrack?.id === track.id && isTrackPlaying) {
+      audioEl.pause();
+      setIsTrackPlaying(false);
+      pushDisplayUpdate({
+        status: 'paused',
+        playback: {
+          isPlaying: false,
+          currentTimeSec: audioEl.currentTime || 0,
+          durationSec: audioEl.duration || 30,
+          updatedAt: Date.now(),
+        },
+      });
+      return;
+    }
+
+    try {
+      if (selectedOutputId) {
+        await applyOutputSinkToElement(audioEl, selectedOutputId);
+      }
+      if (activeTrack?.id !== track.id) {
+        audioEl.src = track.previewUrl;
+        setActiveTrack(track);
+        setActiveLyrics(null);
+      }
+
+      await audioEl.play();
+      setIsTrackPlaying(true);
+
+      // Fetch legitimate LRCLIB lyrics non-blockingly for Phone Display & Host view
+      let fetchedLyrics: LyricsLookupResult | null = activeTrack?.id === track.id ? activeLyrics : null;
+      if (!fetchedLyrics) {
+        const lyricsRes = await fetch('/api/companion/lyrics', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            title: track.title,
+            artist: track.artist,
+            album: track.album,
+            isPreview: true,
+          }),
+        }).catch(() => null);
+        if (lyricsRes?.ok) {
+          const ld = (await lyricsRes.json()) as LyricsLookupResult & { success?: boolean };
+          if (ld.success) {
+            fetchedLyrics = ld;
+            setActiveLyrics(ld);
+          }
+        }
+      }
+
+      pushDisplayUpdate({
+        status: 'playing',
+        outputDeviceLabel: selectedOutputLabel,
+        track: {
+          title: track.title,
+          artist: track.artist,
+          album: track.album,
+          languageTag: track.languageTag,
+          artworkUrl: track.artworkUrl,
+          authorizedUrl: track.authorizedUrl,
+          isPreview: true,
+        },
+        playback: {
+          isPlaying: true,
+          currentTimeSec: audioEl.currentTime || 0,
+          durationSec: audioEl.duration || 30,
+          updatedAt: Date.now(),
+        },
+        lyrics: fetchedLyrics,
+      });
+    } catch (playErr) {
+      const msg = playErr instanceof Error ? playErr.message : 'Unable to play preview audio.';
+      error('Playback Error', msg);
+    }
+  };
+
+  const handleStopRoutedTrack = () => {
+    const audioEl = podAudioRef.current;
+    if (!audioEl) return;
+    audioEl.pause();
+    audioEl.currentTime = 0;
+    setIsTrackPlaying(false);
+    setTrackTimeSec(0);
+    pushDisplayUpdate({
+      status: 'paused',
+      playback: {
+        isPlaying: false,
+        currentTimeSec: 0,
+        durationSec: audioEl.duration || 30,
+        updatedAt: Date.now(),
+      },
+    });
+  };
+
   const handleSendCommand = async (overrideCommand?: string) => {
+    if (inFlightCommandRef.current) return;
     const activeCommand = (overrideCommand !== undefined ? overrideCommand : commandInput).trim();
     if (!userConsentChecked) {
       setSimError('Please check the explicit voice consent box before simulating a SonicPod request.');
@@ -177,6 +486,7 @@ export default function SonicPodPage() {
       return;
     }
 
+    inFlightCommandRef.current = true;
     setSimError(null);
     setPodState('processing');
 
@@ -201,12 +511,21 @@ export default function SonicPodPage() {
       setResult(payload);
       setPodState('responding');
 
+      pushDisplayUpdate({
+        assistantMessage: payload.spokenReply,
+      });
+
       if (payload.action === 'play_selected') {
-        if (current) {
+        const playableFirst = payload.recommendations?.find((r) => r.playbackAvailable && r.previewUrl);
+        if (activeTrack && podAudioRef.current) {
+          await handlePlayRoutedTrack(activeTrack);
+        } else if (playableFirst) {
+          await handlePlayRoutedTrack(playableFirst);
+        } else if (current) {
           resume();
           success('Playback Resumed', 'Resumed your selected track in the global player.');
         } else {
-          warning('No Track Selected', 'Select a preview track from recommendations or Studio first.');
+          warning('No Track Selected', 'Select or ask for a track recommendation first.');
         }
       }
     } catch (err) {
@@ -214,46 +533,395 @@ export default function SonicPodPage() {
       setSimError(msg);
       setPodState('idle');
       error('Simulator Error', msg);
+    } finally {
+      inFlightCommandRef.current = false;
     }
+  };
+  handleSendCommandRef.current = handleSendCommand;
+
+  // Poll phone pairing status every 3s while active
+  useEffect(() => {
+    if (!pairing) return;
+    const id = setInterval(async () => {
+      try {
+        const res = await fetch(`/api/sonicpod/pair?code=${encodeURIComponent(pairing.code)}`, {
+          cache: 'no-store',
+        });
+        if (!res.ok) return;
+        const data = (await res.json()) as {
+          session?: { displayConnected?: boolean; connectedClients?: number; disconnected?: boolean };
+        };
+        if (data.session?.disconnected) {
+          setPairing(null);
+          return;
+        }
+        if (data.session) {
+          setPairing((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  displayConnected: Boolean(data.session?.displayConnected),
+                  connectedClients: data.session?.connectedClients || 0,
+                }
+              : null
+          );
+        }
+      } catch {
+        // ignore
+      }
+    }, 3000);
+    return () => clearInterval(id);
+  }, [pairing]);
+
+  const handleStartPhonePairing = async () => {
+    setIsCreatingPair(true);
+    try {
+      const res = await fetch('/api/sonicpod/pair', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          outputDeviceLabel: selectedOutputLabel,
+          inputDeviceLabel: selectedInputLabel,
+        }),
+      });
+      const data = (await res.json()) as {
+        success?: boolean;
+        hostToken?: string;
+        pairing?: Omit<PairingBundle, 'hostToken'>;
+        error?: string;
+      };
+      if (!res.ok || !data.success || !data.pairing || !data.hostToken) {
+        throw new Error(data.error || 'Could not start phone pairing.');
+      }
+      const nextPairing: PairingBundle = {
+        ...data.pairing,
+        hostToken: data.hostToken,
+      };
+      setPairing(nextPairing);
+      pairingRef.current = nextPairing;
+      success('Phone Pairing Ready', `Enter code ${nextPairing.code} or scan the QR code on your phone.`);
+
+      if (activeTrack) {
+        pushDisplayUpdate({
+          status: isTrackPlaying ? 'playing' : 'paused',
+          outputDeviceLabel: selectedOutputLabel,
+          track: {
+            title: activeTrack.title,
+            artist: activeTrack.artist,
+            album: activeTrack.album,
+            languageTag: activeTrack.languageTag,
+            artworkUrl: activeTrack.artworkUrl,
+            authorizedUrl: activeTrack.authorizedUrl,
+            isPreview: true,
+          },
+          lyrics: activeLyrics,
+        });
+      }
+    } catch (err) {
+      error('Pairing Error', err instanceof Error ? err.message : 'Unable to start pairing.');
+    } finally {
+      setIsCreatingPair(false);
+    }
+  };
+
+  const handleDisconnectPairing = async () => {
+    if (!pairing) return;
+    await fetch(
+      `/api/sonicpod/pair?code=${encodeURIComponent(pairing.code)}&token=${encodeURIComponent(pairing.hostToken)}`,
+      { method: 'DELETE' }
+    ).catch(() => {});
+    setPairing(null);
+    info('Phone Disconnected', 'Companion display pairing session ended.');
   };
 
   return (
     <AppShell>
+      {/* Dedicated Routed Audio Element for MZ WS-857 / Selectable Speaker Sink */}
+      <audio
+        ref={podAudioRef}
+        className="hidden"
+        onTimeUpdate={(e) => {
+          const el = e.currentTarget;
+          setTrackTimeSec(el.currentTime || 0);
+          setTrackDurationSec(el.duration || 30);
+          const now = Date.now();
+          if (pairingRef.current && now - lastSyncPushRef.current > 2000) {
+            lastSyncPushRef.current = now;
+            pushDisplayUpdate({
+              playback: {
+                isPlaying: !el.paused,
+                currentTimeSec: el.currentTime || 0,
+                durationSec: el.duration || 30,
+                updatedAt: now,
+              },
+            });
+          }
+        }}
+        onEnded={() => {
+          setIsTrackPlaying(false);
+          pushDisplayUpdate({
+            status: 'paused',
+            playback: {
+              isPlaying: false,
+              currentTimeSec: 0,
+              durationSec: podAudioRef.current?.duration || 30,
+              updatedAt: Date.now(),
+            },
+          });
+        }}
+      />
+
       <div className="space-y-6 max-w-6xl mx-auto">
-        {/* Header Hero — Explicitly marks proposed status */}
+        {/* Header Hero */}
         <div className="relative rounded-3xl glass-panel-elevated p-6 sm:p-8 overflow-hidden">
           <div className="relative z-10 max-w-3xl space-y-3">
             <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-500/15 border border-amber-500/30 text-amber-700 dark:text-amber-300 text-xs font-bold">
               <Cpu className="w-3.5 h-3.5" />
-              Stage 1–2 Software Simulator • Hardware Not Built Yet
+              SonicPod Audio Peripheral Bridge • ESP32-S3 Simulator
             </span>
             <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-charcoal-900 dark:text-white">
-              SonicPod AI — Proposed Physical Companion
+              SonicPod AI — Voice, Peripheral &amp; Phone Display Hub
             </h1>
             <p className="text-sm text-muted leading-relaxed">
-              Test SonicPod AI’s push-to-talk command protocol right inside your browser before purchasing an ESP32-S3 board. Physical hardware acts as a thin audio I/O bridge to SonicForge AI — never storing secret keys or running large neural models locally on the microcontroller.
+              Use your Bluetooth microphone (e.g. WS-858), route playback to your selected speaker (e.g. MZ WS-857 via browser audio output routing), and mirror live track info &amp; verified lyrics to your smartphone over your Wi-Fi or HTTPS session.
             </p>
           </div>
         </div>
 
-        {/* Status Bar: Explicitly Not Connected */}
+        {/* Honest Live Connection & Device Status Strip */}
         <div className="p-4 rounded-2xl glass-panel border border-amber-500/30 flex flex-wrap items-center justify-between gap-3 text-xs">
-          <div className="flex items-center gap-2 font-bold text-amber-700 dark:text-amber-300">
-            <AlertTriangle className="w-4 h-4 shrink-0" />
-            <span>Physical Hardware Status: Not Connected (Running Stage 1 Web Simulator)</span>
+          <div className="flex flex-wrap items-center gap-3 font-bold text-charcoal-900 dark:text-amber-200">
+            <span className="inline-flex items-center gap-1.5 text-amber-700 dark:text-amber-300">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              ESP32-S3 Hardware: Simulator Mode
+            </span>
+            <span className="text-muted">•</span>
+            <span className="inline-flex items-center gap-1.5">
+              <Mic className="w-3.5 h-3.5 text-champagne-500" />
+              Mic: {devicePermissionGranted ? selectedInputLabel : 'Permission needed for device names'}
+            </span>
+            <span className="text-muted">•</span>
+            <span className="inline-flex items-center gap-1.5">
+              <Speaker className="w-3.5 h-3.5 text-emerald-500" />
+              Output: {selectedOutputLabel}
+            </span>
           </div>
           <span className="font-mono text-[11px] text-muted">
-            Protocol v1.0-draft • Endpoint: POST /api/sonicpod/command
+            {pairing
+              ? pairing.displayConnected
+                ? `Phone #${pairing.code}: Connected`
+                : `Phone #${pairing.code}: Waiting for phone`
+              : 'Phone Display: Not paired'}
           </span>
         </div>
 
-        {/* Stage 1 Interactive Web Simulator */}
+        {/* Peripheral Setup: WS-858 Bluetooth Mic, MZ WS-857 Output Routing & Phone Companion Pairing */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          {/* Audio Peripherals Card */}
+          <div className="lg:col-span-7 glass-panel rounded-3xl p-6 space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-sm font-extrabold text-charcoal-900 dark:text-white flex items-center gap-2">
+                <Bluetooth className="w-4 h-4 text-sky-500" />
+                Audio Input (WS-858 Mic) &amp; Speaker Output (MZ WS-857)
+              </h2>
+              <button
+                type="button"
+                disabled={isRefreshingDevices}
+                onClick={() => refreshAudioDevices(true)}
+                className="px-3 py-1.5 rounded-xl bg-champagne-500/20 hover:bg-champagne-500/30 text-champagne-700 dark:text-champagne-300 text-xs font-bold inline-flex items-center gap-1.5"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingDevices ? 'animate-spin' : ''}`} />
+                <span>{devicePermissionGranted ? 'Refresh Audio Devices' : 'Grant Mic Access & Scan'}</span>
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              {/* Mic Selector */}
+              <div className="space-y-1.5">
+                <label htmlFor="sonicpod-mic-select" className="text-[11px] font-bold text-muted block">
+                  Microphone Input (`audioinput`)
+                </label>
+                <select
+                  id="sonicpod-mic-select"
+                  value={selectedMicId}
+                  onChange={(e) => setSelectedMicId(e.target.value)}
+                  className="w-full p-2.5 rounded-xl bg-white/80 dark:bg-charcoal-950/70 border border-plum-700/20 dark:border-white/10 text-xs text-charcoal-900 dark:text-white"
+                >
+                  {inputDevices.length === 0 ? (
+                    <option value="">Default System Microphone</option>
+                  ) : (
+                    inputDevices.map((dev) => (
+                      <option key={dev.deviceId} value={dev.deviceId}>
+                        {dev.isSuggestedPeripheral ? `★ ${dev.label}` : dev.label}
+                      </option>
+                    ))
+                  )}
+                </select>
+                <p className="text-[10px] text-muted leading-relaxed">
+                  Windows Bluetooth note: pair <strong>WS-858</strong> in Windows Settings &rarr; Bluetooth, then click <strong>Grant Mic Access &amp; Scan</strong>. Some Karaoke mics only expose Bluetooth hands-free mic profiles when connected as Headset/Hands-Free audio.
+                </p>
+              </div>
+
+              {/* Output Sink Selector */}
+              <div className="space-y-1.5">
+                <label htmlFor="sonicpod-output-select" className="text-[11px] font-bold text-muted block">
+                  Speaker Output (`setSinkId`)
+                </label>
+                <select
+                  id="sonicpod-output-select"
+                  value={selectedOutputId}
+                  disabled={!setSinkSupported && outputDevices.length <= 1}
+                  onChange={(e) => setSelectedOutputId(e.target.value)}
+                  className="w-full p-2.5 rounded-xl bg-white/80 dark:bg-charcoal-950/70 border border-plum-700/20 dark:border-white/10 text-xs text-charcoal-900 dark:text-white disabled:opacity-60"
+                >
+                  {outputDevices.length === 0 ? (
+                    <option value="">System Default Speaker</option>
+                  ) : (
+                    outputDevices.map((dev) => (
+                      <option key={dev.deviceId} value={dev.deviceId}>
+                        {dev.isSuggestedPeripheral ? `★ ${dev.label}` : dev.label}
+                      </option>
+                    ))
+                  )}
+                </select>
+                <p className="text-[10px] text-muted leading-relaxed">
+                  {setSinkSupported
+                    ? 'Plug MZ WS-857 into laptop USB / audio jack and pick it here. SonicForge routes track & reply audio without altering Windows system defaults.'
+                    : 'This browser does not expose per-tab audio output routing (setSinkId); playback uses your system default speaker.'}
+                </p>
+                {sinkError && <p className="text-[10px] text-amber-500 font-semibold">{sinkError}</p>}
+              </div>
+            </div>
+
+            {/* Optional WS-858 Hardware Media-Key Mapping */}
+            <div className="p-3.5 rounded-2xl bg-cream-100/60 dark:bg-charcoal-950/50 border border-plum-700/15 dark:border-white/10 space-y-2">
+              <label className="flex items-start gap-2.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={enableMediaKeyPtt}
+                  onChange={(e) => setEnableMediaKeyPtt(e.target.checked)}
+                  className="mt-0.5 accent-champagne-500"
+                />
+                <span className="text-[11px] text-charcoal-800 dark:text-lavender-200 leading-snug">
+                  <strong className="inline-flex items-center gap-1">
+                    <Keyboard className="w-3.5 h-3.5 text-champagne-500" />
+                    Opt-in WS-858 Play/Pause Button &rarr; Push-to-Talk (while this tab is open)
+                  </strong>
+                </span>
+              </label>
+              <p className="text-[10px] text-muted leading-relaxed pl-6">
+                <strong>Hardware reality note:</strong> On the WS-858 mic, the physical <code>SCAN</code> button switches internal FM/BT/TF hardware modes and is never sent to Windows/browsers. When this toggle is ON, pressing the mic&apos;s Bluetooth <code>Play/Pause</code> AVRCP key (or <code>F8</code>) toggles debounced voice capture instead of triggering track play/pause.
+              </p>
+            </div>
+          </div>
+
+          {/* Phone Companion Display Pairing Card */}
+          <div className="lg:col-span-5 glass-panel rounded-3xl p-6 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-sm font-extrabold text-charcoal-900 dark:text-white flex items-center gap-2">
+                <Smartphone className="w-4 h-4 text-champagne-500" />
+                Phone Companion Display
+              </h2>
+              {pairing && (
+                <button
+                  type="button"
+                  onClick={handleDisconnectPairing}
+                  className="text-[11px] font-bold px-2.5 py-1 rounded-xl bg-rose-500/15 text-rose-500 hover:bg-rose-500/25 inline-flex items-center gap-1"
+                >
+                  <Unplug className="w-3 h-3" />
+                  <span>Disconnect</span>
+                </button>
+              )}
+            </div>
+
+            {!pairing ? (
+              <div className="space-y-3">
+                <p className="text-xs text-muted leading-relaxed">
+                  Turn your smartphone into SonicPod&apos;s secondary screen showing song metadata, playback progress, and verified LRCLIB reference lyrics in real time.
+                </p>
+                <button
+                  type="button"
+                  disabled={isCreatingPair}
+                  onClick={handleStartPhonePairing}
+                  className="w-full py-3 rounded-2xl bg-gradient-to-r from-plum-600 to-champagne-600 hover:from-plum-500 hover:to-champagne-500 text-white text-xs font-extrabold flex items-center justify-center gap-2"
+                >
+                  {isCreatingPair ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>Generating Pairing Session...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Smartphone className="w-4 h-4" />
+                      <span>Pair Phone Companion Display</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                <div className="flex items-center gap-4">
+                  {pairing.qrSvg && (
+                    <div
+                      className="w-28 h-28 rounded-2xl bg-white p-1.5 shrink-0 border border-white/20 overflow-hidden [&>svg]:w-full [&>svg]:h-full"
+                      dangerouslySetInnerHTML={{ __html: pairing.qrSvg }}
+                    />
+                  )}
+                  <div className="min-w-0 space-y-1.5">
+                    <span
+                      className={`inline-block text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                        pairing.displayConnected
+                          ? 'bg-emerald-500/20 text-emerald-600 dark:text-emerald-300'
+                          : 'bg-amber-500/20 text-amber-700 dark:text-amber-300'
+                      }`}
+                    >
+                      {pairing.displayConnected ? '● Phone Connected' : '○ Scan QR or Open Link'}
+                    </span>
+                    <p className="text-xl font-black font-mono tracking-widest text-champagne-600 dark:text-champagne-300">
+                      {pairing.code}
+                    </p>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard?.writeText(pairing.displayUrl);
+                          success('Link Copied', 'Open this URL on your phone browser.');
+                        }}
+                        className="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-cream-100 dark:bg-charcoal-800 inline-flex items-center gap-1"
+                      >
+                        <Copy className="w-3 h-3" />
+                        <span>Copy Link</span>
+                      </button>
+                      <Link
+                        href={`/sonicpod/display?code=${encodeURIComponent(pairing.code)}`}
+                        target="_blank"
+                        className="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-champagne-500/20 text-champagne-700 dark:text-champagne-300 inline-flex items-center gap-1"
+                      >
+                        <span>Test Tab</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </Link>
+                    </div>
+                  </div>
+                </div>
+
+                <p className="text-[10px] font-mono text-muted break-all bg-cream-100/50 dark:bg-charcoal-950/60 p-2 rounded-xl border border-white/5">
+                  {pairing.displayUrl}
+                </p>
+                <p className="text-[10px] text-muted leading-relaxed">
+                  Local Wi-Fi tip: Laptop and phone must be on the same Wi-Fi network, and Windows Firewall must allow Node/Next.js on port 3000 (Private network).
+                </p>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Interactive Console + Protocol Output */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           <div className="lg:col-span-5 glass-panel rounded-3xl p-6 space-y-5">
             <div className="flex items-center justify-between">
               <h2 className="text-sm font-extrabold text-charcoal-900 dark:text-white flex items-center gap-2">
                 <Radio className="w-4 h-4 text-champagne-500" />
-                Virtual SonicPod Device
+                SonicPod Voice &amp; OLED Console
               </h2>
               <span
                 className={`text-[10px] font-mono font-bold px-2.5 py-0.5 rounded-full uppercase ${
@@ -271,23 +939,57 @@ export default function SonicPodPage() {
             </div>
 
             {/* Simulated OLED Screen */}
-            <div className="p-4 rounded-2xl bg-charcoal-950 border border-white/15 font-mono text-xs text-cyan-300 space-y-1.5 min-h-[108px]">
+            <div className="p-4 rounded-2xl bg-charcoal-950 border border-white/15 font-mono text-xs text-cyan-300 space-y-1.5 min-h-[112px]">
               <div className="flex justify-between text-[10px] text-slate-400">
-                <span>SONICPOD SIMULATOR</span>
-                <span>WI-FI: WEB</span>
+                <span>MIC: {selectedInputLabel.slice(0, 18)}</span>
+                <span>OUT: {selectedOutputLabel.slice(0, 16)}</span>
               </div>
               <p className="text-white font-bold">
-                {podState === 'listening'
-                  ? '● RECORDING ACTIVE (Tap Stop to end)'
-                  : podState === 'processing'
-                  ? '↻ Routing command to SonicForge...'
-                  : result
-                  ? `ACTION: ${result.action}`
-                  : 'READY • Press Push-to-Talk'}
+                {voice.state === 'requesting_permission'
+                  ? 'Requesting microphone permission...'
+                  : podState === 'listening'
+                    ? `● LISTENING (${voice.speechLang})`
+                    : podState === 'processing'
+                      ? '↻ Processing command...'
+                      : result
+                        ? `ACTION: ${result.action}`
+                        : 'READY • Press Push-to-Talk'}
               </p>
               <p className="text-[11px] text-cyan-200/80 line-clamp-2">
-                {result ? result.spokenReply : 'Waiting for your voice or text command.'}
+                {voice.interimTranscript
+                  ? `"${voice.interimTranscript}"`
+                  : result
+                    ? result.spokenReply
+                    : 'Waiting for your voice or text command.'}
               </p>
+            </div>
+
+            {/* Spoken Language & STT Engine */}
+            <div className="flex flex-wrap items-center gap-2 text-[11px]">
+              <select
+                aria-label="SonicPod spoken language"
+                value={voice.speechLang}
+                onChange={(e) => voice.setSpeechLang(e.target.value)}
+                className="px-2.5 py-1.5 rounded-xl bg-cream-100 dark:bg-charcoal-800 border border-plum-700/15 dark:border-white/10 text-xs text-charcoal-900 dark:text-white"
+              >
+                {SUPPORTED_SPEECH_LANGUAGES.map((opt) => (
+                  <option key={opt.code} value={opt.code}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+
+              {voice.serverStt.configured && (
+                <select
+                  aria-label="SonicPod STT engine"
+                  value={voice.engineMode}
+                  onChange={(e) => voice.setEngineMode(e.target.value as 'browser' | 'server')}
+                  className="px-2.5 py-1.5 rounded-xl bg-cream-100 dark:bg-charcoal-800 border border-plum-700/15 dark:border-white/10 text-xs text-charcoal-900 dark:text-white"
+                >
+                  <option value="browser">Browser Speech</option>
+                  <option value="server">Server Whisper ({voice.serverStt.activeProvider})</option>
+                </select>
+              )}
             </div>
 
             {/* Explicit Consent Toggle */}
@@ -305,21 +1007,37 @@ export default function SonicPodPage() {
 
             {/* Push-to-Talk & Text Simulation */}
             <div className="space-y-3">
-              {isMicSupported && (
+              {(voice.browserSupported || (voice.recorderSupported && voice.serverStt.configured)) && (
                 <button
                   type="button"
+                  disabled={voice.isTranscribing}
                   onClick={handleTogglePushToTalk}
-                  className={`w-full py-3.5 rounded-2xl font-extrabold text-xs flex items-center justify-center gap-2 transition-all ${
-                    podState === 'listening'
+                  className={`w-full py-3.5 rounded-2xl font-extrabold text-xs flex items-center justify-center gap-2 transition-all disabled:opacity-50 ${
+                    voice.isListening
                       ? 'bg-rose-600 text-white animate-pulse'
                       : 'bg-gradient-to-r from-plum-600 to-champagne-600 text-white shadow-lg'
                   }`}
                 >
-                  {podState === 'listening' ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+                  {voice.isListening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
                   <span>
-                    {podState === 'listening' ? 'Stop Simulated Recording' : 'Push-to-Talk (Browser Mic)'}
+                    {voice.state === 'requesting_permission'
+                      ? 'Allow Mic Access...'
+                      : voice.isListening
+                        ? 'Stop Listening'
+                        : voice.isTranscribing
+                          ? 'Transcribing Audio...'
+                          : `Push-to-Talk (${selectedInputLabel.slice(0, 22)})`}
                   </span>
                 </button>
+              )}
+
+              {voice.errorMessage && (
+                <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-800 dark:text-amber-200 flex items-center justify-between gap-2">
+                  <span>{voice.errorMessage}</span>
+                  <button type="button" onClick={voice.resetVoiceError} className="underline font-bold shrink-0">
+                    Dismiss
+                  </button>
+                </div>
               )}
 
               <div className="flex gap-2">
@@ -330,7 +1048,7 @@ export default function SonicPodPage() {
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') handleSendCommand();
                   }}
-                  placeholder="Type a simulated voice command..."
+                  placeholder="Review transcript or type a voice command..."
                   className="flex-1 px-3.5 py-2.5 rounded-xl bg-white/80 dark:bg-charcoal-950/70 border border-plum-700/20 dark:border-white/10 text-xs text-charcoal-900 dark:text-white"
                 />
                 <button
@@ -365,11 +1083,11 @@ export default function SonicPodPage() {
             </div>
           </div>
 
-          {/* Simulator Output Panel */}
+          {/* Output Panel + Routed Mini Player + Matched Tracks */}
           <div className="lg:col-span-7 glass-panel rounded-3xl p-6 space-y-5">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
               <h2 className="text-sm font-extrabold text-charcoal-900 dark:text-white">
-                Protocol Response &amp; Action Output
+                Protocol Response, Routed Playback &amp; Display Sync
               </h2>
               {result && (
                 <button
@@ -379,14 +1097,46 @@ export default function SonicPodPage() {
                   className="px-3 py-1.5 rounded-xl bg-champagne-400/15 hover:bg-champagne-400/25 text-champagne-700 dark:text-champagne-300 text-xs font-bold flex items-center gap-1.5"
                 >
                   <Volume2 className="w-3.5 h-3.5" />
-                  <span>{isSpeakingReply ? 'Speaking...' : 'Play Spoken Reply'}</span>
+                  <span>{isSpeakingReply ? 'Speaking...' : 'Speak Reply'}</span>
                 </button>
               )}
             </div>
 
+            {/* Active Routed Speaker Playback Bar (MZ WS-857) */}
+            {activeTrack && (
+              <div className="p-3.5 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-xs font-extrabold text-charcoal-900 dark:text-white truncate">
+                    {activeTrack.title} &mdash; <span className="font-normal text-muted">{activeTrack.artist}</span>
+                  </p>
+                  <p className="text-[10px] text-emerald-700 dark:text-emerald-300">
+                    Routed to: {selectedOutputLabel} • {formatTime(trackTimeSec)} / {formatTime(trackDurationSec || 30)}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => handlePlayRoutedTrack(activeTrack)}
+                    className="p-2 rounded-xl bg-emerald-600 text-white"
+                    title={isTrackPlaying ? 'Pause' : 'Play'}
+                  >
+                    {isTrackPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleStopRoutedTrack}
+                    className="p-2 rounded-xl bg-cream-100 dark:bg-charcoal-800 text-charcoal-900 dark:text-white"
+                    title="Stop Playback"
+                  >
+                    <Square className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            )}
+
             {!result ? (
               <div className="p-8 rounded-2xl bg-cream-100/40 dark:bg-charcoal-950/40 border border-white/5 text-center text-xs text-muted">
-                Send a simulated command on the left to inspect the structured SonicPod JSON action and audio output.
+                Send a voice or text command on the left to test SonicPod routing and live Phone Display sync.
               </div>
             ) : (
               <div className="space-y-4">
@@ -410,6 +1160,13 @@ export default function SonicPodPage() {
                   )}
                 </div>
 
+                {result.validation?.unverifiedNotice && (
+                  <div className="p-3 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-800 dark:text-amber-200 flex items-start gap-2">
+                    <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5 text-amber-500" />
+                    <span>{result.validation.unverifiedNotice}</span>
+                  </div>
+                )}
+
                 {result.safety?.prioritizeCrisisHelp && (
                   <div className="p-4 rounded-2xl bg-rose-500/10 border border-rose-500/30 space-y-2 text-xs">
                     <div className="flex items-center gap-2 font-bold text-rose-500">
@@ -424,49 +1181,54 @@ export default function SonicPodPage() {
                 {result.recommendations && result.recommendations.length > 0 && (
                   <div className="space-y-2">
                     <h3 className="text-xs font-bold text-muted uppercase tracking-wider">
-                      Returned Real Catalogue Matches
+                      Verified Catalogue Matches (Play to Routed Speaker &amp; Phone Screen)
                     </h3>
-                    {result.recommendations.map((rec) => (
-                      <div
-                        key={rec.id}
-                        className="p-3 rounded-2xl bg-white/70 dark:bg-charcoal-950/60 border border-white/10 flex items-center justify-between gap-3"
-                      >
-                        <div className="min-w-0">
-                          <p className="text-xs font-bold text-charcoal-900 dark:text-white truncate">
-                            {rec.title} — <span className="font-normal text-muted">{rec.artist}</span>
-                          </p>
-                          <p className="text-[10px] text-muted truncate">{rec.explanation}</p>
-                        </div>
-                        <div className="flex items-center gap-2 shrink-0">
-                          {rec.playbackAvailable && rec.previewUrl && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                play({
-                                  type: 'raw',
-                                  title: rec.title,
-                                  subtitle: `${rec.artist} • SonicPod Preview`,
-                                  audioUrl: rec.previewUrl!,
-                                })
-                              }
-                              className="p-2 rounded-xl bg-champagne-500/20 text-champagne-600 dark:text-champagne-300"
-                              title="Play 30s Preview"
+                    {result.recommendations.map((rec) => {
+                      const isCurrentRec = activeTrack?.id === rec.id && isTrackPlaying;
+                      return (
+                        <div
+                          key={rec.id}
+                          className="p-3 rounded-2xl bg-white/70 dark:bg-charcoal-950/60 border border-white/10 flex items-center justify-between gap-3"
+                        >
+                          <div className="min-w-0">
+                            <p className="text-xs font-bold text-charcoal-900 dark:text-white truncate">
+                              {rec.title} &mdash; <span className="font-normal text-muted">{rec.artist}</span>
+                              {rec.languageTag ? (
+                                <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded bg-champagne-400/15 text-champagne-700 dark:text-champagne-300">
+                                  {rec.languageTag}
+                                </span>
+                              ) : null}
+                            </p>
+                            <p className="text-[10px] text-muted truncate">{rec.explanation}</p>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            {rec.playbackAvailable && rec.previewUrl && (
+                              <button
+                                type="button"
+                                onClick={() => handlePlayRoutedTrack(rec)}
+                                className={`p-2 rounded-xl transition-colors ${
+                                  isCurrentRec
+                                    ? 'bg-emerald-600 text-white'
+                                    : 'bg-champagne-500/20 text-champagne-600 dark:text-champagne-300'
+                                }`}
+                                title={isCurrentRec ? 'Pause' : `Play to ${selectedOutputLabel}`}
+                              >
+                                {isCurrentRec ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                              </button>
+                            )}
+                            <a
+                              href={rec.authorizedUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="p-2 rounded-xl bg-cream-100 dark:bg-charcoal-800 text-muted hover:text-champagne-400"
+                              title={rec.authorizedDestinationLabel}
                             >
-                              <Play className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-                          <a
-                            href={rec.authorizedUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="p-2 rounded-xl bg-cream-100 dark:bg-charcoal-800 text-muted hover:text-champagne-400"
-                            title={rec.authorizedDestinationLabel}
-                          >
-                            <ExternalLink className="w-3.5 h-3.5" />
-                          </a>
+                              <ExternalLink className="w-3.5 h-3.5" />
+                            </a>
+                          </div>
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -511,7 +1273,7 @@ export default function SonicPodPage() {
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 pt-2 border-t border-plum-700/15 dark:border-white/10 text-xs">
             {[
-              'Stage 1 (Done): Web Simulator inside SonicForge AI',
+              'Stage 1 (Done): Web Simulator + Bluetooth Mic / Output Sink + Phone Display inside SonicForge AI',
               'Stage 2 (Done): Authenticated JSON command protocol (Bearer SONICPOD_DEVICE_TOKEN)',
               'Stage 3 (Next): Wire ESP32-S3 + tactile button + status LED on breadboard',
               'Stage 4: Test INMP441 I2S microphone & MAX98357A speaker separately',

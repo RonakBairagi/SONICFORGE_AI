@@ -3,6 +3,7 @@ import type {
   CompanionFeedbackEntry,
   ExtractedMusicPreferences,
   RankedRecommendation,
+  ValidationSummary,
 } from './types';
 
 function tokenize(text: string): string[] {
@@ -13,11 +14,158 @@ function tokenize(text: string): string[] {
     .filter((w) => w.length >= 2);
 }
 
-/**
- * Transparent weighted scoring algorithm for ranking real catalogue tracks.
- * Balances explicit preferences, session feedback, authorised playback availability,
- * and artist/regional diversity.
- */
+function levenshteinDistance(a: string, b: string): number {
+  const m = a.length;
+  const n = b.length;
+  if (m === 0) return n;
+  if (n === 0) return m;
+
+  const dp: number[] = Array.from({ length: n + 1 }, (_, i) => i);
+  for (let i = 1; i <= m; i++) {
+    let prev = i - 1;
+    dp[0] = i;
+    for (let j = 1; j <= n; j++) {
+      const temp = dp[j];
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      dp[j] = Math.min(dp[j] + 1, dp[j - 1] + 1, prev + cost);
+      prev = temp;
+    }
+  }
+  return dp[n];
+}
+
+export function computeStringSimilarity(a: string, b: string): number {
+  const s1 = a.toLowerCase().replace(/[^a-z0-9\s]/g, '').trim();
+  const s2 = b.toLowerCase().replace(/[^a-z0-9\s]/g, '').trim();
+  if (!s1 || !s2) return 0;
+  if (s1 === s2) return 1;
+  if (s1.includes(s2) || s2.includes(s1)) return 0.92;
+
+  const maxLen = Math.max(s1.length, s2.length);
+  return 1 - levenshteinDistance(s1, s2) / maxLen;
+}
+
+export function matchesRequestedArtist(trackArtist: string, requestedArtist: string): boolean {
+  if (!requestedArtist.trim()) return true;
+  const reqLower = requestedArtist.toLowerCase().trim();
+  const trackLower = trackArtist.toLowerCase();
+  if (trackLower.includes(reqLower)) return true;
+
+  const segments = trackArtist
+    .split(/[,&]|feat\.?|ft\.?/i)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  return segments.some((seg) => computeStringSimilarity(seg, requestedArtist) >= 0.78);
+}
+
+export function validateCatalogResults(
+  tracks: CatalogTrack[],
+  prefs: ExtractedMusicPreferences
+): { validated: CatalogTrack[]; summary: ValidationSummary } {
+  let candidates = tracks;
+  let filteredOutCount = 0;
+
+  if (prefs.exclusions.length > 0) {
+    const afterExcl = candidates.filter((t) => {
+      const blob = `${t.title} ${t.album || ''} ${t.genre} ${t.moodTags.join(' ')}`.toLowerCase();
+      return !prefs.exclusions.some((ex) => blob.includes(ex));
+    });
+    filteredOutCount += candidates.length - afterExcl.length;
+    candidates = afterExcl;
+  }
+
+  if (prefs.preferredArtist) {
+    const artistMatched = candidates.filter((t) => matchesRequestedArtist(t.artist, prefs.preferredArtist));
+    filteredOutCount += candidates.length - artistMatched.length;
+    candidates = artistMatched;
+
+    if (candidates.length === 0) {
+      return {
+        validated: [],
+        summary: {
+          passedHardConstraints: false,
+          filteredOutCount,
+          verifiedMatchCount: 0,
+          unverifiedNotice: `No verified tracks by "${prefs.preferredArtist}" were found in the connected catalogues${
+            prefs.requestedLanguages.length > 0 ? ` for ${prefs.requestedLanguages.join('/')}` : ''
+          }.`,
+        },
+      };
+    }
+  }
+
+  if (prefs.era) {
+    const eraMatched = candidates.filter(
+      (t) =>
+        typeof t.releaseYear === 'number' &&
+        t.releaseYear >= prefs.era!.startYear &&
+        t.releaseYear <= prefs.era!.endYear
+    );
+    filteredOutCount += candidates.length - eraMatched.length;
+    candidates = eraMatched;
+
+    if (candidates.length === 0) {
+      return {
+        validated: [],
+        summary: {
+          passedHardConstraints: false,
+          filteredOutCount,
+          verifiedMatchCount: 0,
+          unverifiedNotice: `No verified ${prefs.era.label} releases matched those filters in the connected catalogues.`,
+        },
+      };
+    }
+  }
+
+  if (prefs.strictLanguageMatch && prefs.requestedLanguages.length > 0) {
+    const allowedSet = new Set(prefs.requestedLanguages.map((l) => l.toLowerCase()));
+
+    const nonConflicting = candidates.filter((t) => {
+      if (!t.languageTag) return true;
+      return allowedSet.has(t.languageTag.toLowerCase());
+    });
+
+    const verifiedMatches = nonConflicting.filter(
+      (t) => t.languageTag && allowedSet.has(t.languageTag.toLowerCase())
+    );
+
+    if (verifiedMatches.length > 0) {
+      filteredOutCount += candidates.length - verifiedMatches.length;
+      return {
+        validated: verifiedMatches,
+        summary: {
+          passedHardConstraints: true,
+          filteredOutCount,
+          verifiedMatchCount: verifiedMatches.length,
+        },
+      };
+    }
+
+    filteredOutCount += candidates.length;
+    return {
+      validated: [],
+      summary: {
+        passedHardConstraints: false,
+        filteredOutCount,
+        verifiedMatchCount: 0,
+        unverifiedNotice: `Could not verify ${prefs.requestedLanguages.join(' / ')} tracks${
+          prefs.preferredArtist ? ` by ${prefs.preferredArtist}` : ''
+        } in the connected metadata sources right now. Other languages (such as Hindi/Bollywood) were filtered out rather than substituted.`,
+      },
+    };
+  }
+
+  return {
+    validated: candidates,
+    summary: {
+      passedHardConstraints: true,
+      filteredOutCount,
+      verifiedMatchCount: candidates.length,
+    },
+  };
+}
+
 export function rankCatalogTracks(
   tracks: CatalogTrack[],
   prefs: ExtractedMusicPreferences,
@@ -51,33 +199,26 @@ export function rankCatalogTracks(
   const scored: RankedRecommendation[] = tracks.map((track) => {
     const searchable = `${track.title} ${track.artist} ${track.album || ''} ${track.genre} ${track.moodTags.join(' ')} ${track.languageTag || ''}`.toLowerCase();
 
-    // 1. Mood / Context Keyword Match (0..30)
     let moodMatch = 0;
     const matchedTerms = queryKeywords.filter((kw) => searchable.includes(kw));
     moodMatch = Math.min(30, matchedTerms.length * 6);
-    if (prefs.instrumentalOnly && /\b(instrumental|flute|piano|acoustic|ambient|sitar|lofi|lo-fi|beats)\b/.test(searchable)) {
+    if (
+      prefs.instrumentalOnly &&
+      /\b(instrumental|flute|piano|acoustic|ambient|sitar|lofi|lo-fi|beats)\b/.test(searchable)
+    ) {
       moodMatch = Math.min(30, moodMatch + 10);
     }
 
-    // 2. Language Match (0..25)
     let languageMatch = 0;
     if (prefs.language === 'Any') {
       languageMatch = 10;
-    } else if (track.languageTag?.toLowerCase() === prefs.language.toLowerCase()) {
-      languageMatch = track.languageConfidence === 'provider_metadata' ? 25 : 20;
-    } else if (searchable.includes(prefs.language.toLowerCase())) {
-      languageMatch = 18;
     } else if (
-      (prefs.language === 'Hindi' || prefs.language === 'Bengali') &&
-      /\b(bollywood|indian pop|regional indian|devotional|ghazal|rabindra|sangeet)\b/i.test(searchable)
+      track.languageTag &&
+      prefs.requestedLanguages.some((l) => l.toLowerCase() === track.languageTag?.toLowerCase())
     ) {
-      languageMatch = 16;
+      languageMatch = track.languageConfidence === 'provider_metadata' ? 25 : 20;
     }
 
-    // 5. Playback / Authorised Preview Availability (0..14)
-    const playbackBonus = track.playbackAvailable ? 14 : 2;
-
-    // 3. Genre Match (0..20)
     let genreMatch = 0;
     if (prefs.genre === 'Any') {
       genreMatch = 8;
@@ -91,15 +232,16 @@ export function rankCatalogTracks(
       }
     }
 
-    // 4. Preferred Artist Match (0..15)
     let artistMatch = 0;
-    if (prefs.preferredArtist) {
-      if (track.artist.toLowerCase().includes(prefs.preferredArtist.toLowerCase())) {
-        artistMatch = 15;
-      }
+    if (prefs.preferredArtist && matchesRequestedArtist(track.artist, prefs.preferredArtist)) {
+      artistMatch = 15;
+    }
+    if (prefs.requestedSongTitle && computeStringSimilarity(track.title, prefs.requestedSongTitle) >= 0.75) {
+      artistMatch += 5;
     }
 
-    // 6. Session & Saved Feedback Adjustment (-25..+12)
+    const playbackBonus = track.playbackAvailable ? 14 : 2;
+
     let feedbackAdjustment = 0;
     if (dislikedTrackIds.has(track.id)) {
       feedbackAdjustment -= 25;
@@ -112,7 +254,6 @@ export function rankCatalogTracks(
       feedbackAdjustment += 6;
     }
 
-    // 7. Discovery diversity factor (encourages varied artists/eras rather than repeating 1 artist)
     const primaryArtistKey = track.artist.split(',')[0].trim().toLowerCase();
     const seenCount = artistCounts.get(primaryArtistKey) || 0;
     artistCounts.set(primaryArtistKey, seenCount + 1);
@@ -131,30 +272,29 @@ export function rankCatalogTracks(
       )
     );
 
-    // Build transparent human-readable explanation
     const reasons: string[] = [];
     if (languageMatch >= 20 && prefs.language !== 'Any') {
-      reasons.push(`matches your ${prefs.language} language preference`);
+      reasons.push(`verified ${track.languageTag || prefs.language} match`);
+    }
+    if (artistMatch >= 15 && prefs.preferredArtist) {
+      reasons.push(`features ${prefs.preferredArtist}`);
+    }
+    if (prefs.era && track.releaseYear) {
+      reasons.push(`released in ${track.releaseYear} (${prefs.era.label})`);
     }
     if (genreMatch >= 14 && prefs.genre !== 'Any') {
-      reasons.push(`fits the ${prefs.genre} style`);
-    }
-    if (artistMatch > 0) {
-      reasons.push(`features your preferred artist ${prefs.preferredArtist}`);
+      reasons.push(`fits ${prefs.genre}`);
     }
     if (moodMatch >= 12) {
-      reasons.push(`aligns with your ${prefs.moodLabel.toLowerCase()} listening request`);
+      reasons.push(`matches your ${prefs.moodLabel.toLowerCase()} preference`);
     }
     if (track.playbackAvailable) {
       reasons.push('includes an authorised 30s audio preview');
     } else {
-      reasons.push('provides verified metadata & external listening link');
+      reasons.push('provides verified catalogue metadata & listening link');
     }
 
-    const explanation =
-      reasons.length > 0
-        ? `Selected because this track ${reasons.join(', ')}.`
-        : `Included from ${track.attributedSources.join(' + ')} as a diverse discovery match.`;
+    const explanation = `Selected because this track ${reasons.join(', ')}.`;
 
     return {
       ...track,
@@ -173,4 +313,14 @@ export function rankCatalogTracks(
   });
 
   return scored.sort((a, b) => b.score - a.score);
+}
+
+export function validateAndRankCatalogTracks(
+  tracks: CatalogTrack[],
+  prefs: ExtractedMusicPreferences,
+  feedbackHistory: CompanionFeedbackEntry[] = []
+): { recommendations: RankedRecommendation[]; validation: ValidationSummary } {
+  const { validated, summary } = validateCatalogResults(tracks, prefs);
+  const ranked = rankCatalogTracks(validated, prefs, feedbackHistory);
+  return { recommendations: ranked, validation: summary };
 }

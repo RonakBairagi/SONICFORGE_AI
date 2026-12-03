@@ -24,6 +24,7 @@ import {
   Info,
   CheckCircle2,
   Volume2,
+  ShieldAlert,
 } from 'lucide-react';
 import { AppShell } from '@/components/layout/AppShell';
 import { useAuth } from '@/context/AuthContext';
@@ -38,7 +39,10 @@ import {
   RankedRecommendation,
   SafetyAssessment,
   TempoPreference,
+  ValidationSummary,
 } from '@/lib/companion/types';
+import { SUPPORTED_SPEECH_LANGUAGES } from '@/lib/companion/speech-adapter';
+import { useVoicePipeline } from '@/lib/companion/useVoicePipeline';
 import {
   clearAllCompanionFeedback,
   deleteCompanionPreferences,
@@ -50,10 +54,10 @@ import {
 import { downloadAudioFile, formatTime, generateId } from '@/lib/utils';
 
 const EXAMPLE_REQUESTS = [
-  'I want peaceful Bengali music while studying.',
-  'Recommend uplifting Hindi songs for my morning.',
+  'Recommend Bengali songs by Arijit Singh',
+  'Suggest cheerful Hindi songs from the 1990s',
   'I feel lonely and would like something comforting.',
-  'Create a gentle instrumental track for relaxation.',
+  'I want a calm original instrumental track',
   'Recommend energetic music for a workout.',
 ];
 
@@ -121,20 +125,28 @@ export default function WellbeingCompanionPage() {
   const [instrumentalOnly, setInstrumentalOnly] = useState(false);
 
   // Voice Input State (User-initiated with consent only)
-  const [voiceSupported, setVoiceSupported] = useState(false);
-  const [isListening, setIsListening] = useState(false);
   const [voiceConsentGranted, setVoiceConsentGranted] = useState(false);
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const recognitionRef = useRef<any>(null);
+  const [showRawTranscript, setShowRawTranscript] = useState(false);
+
+  const voice = useVoicePipeline({
+    initialLanguage: 'en-IN',
+    autoSubmit: false,
+    onFinalTranscript: (transcript) => {
+      setQuery((prev) => (prev ? `${prev} ${transcript}` : transcript));
+      success('Voice Captured', 'Review or edit your request before searching.');
+    },
+  });
 
   // Results & Safety State
   const [isSearching, setIsSearching] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [safety, setSafety] = useState<SafetyAssessment | null>(null);
   const [extractedPrefs, setExtractedPrefs] = useState<ExtractedMusicPreferences | null>(null);
+  const [validation, setValidation] = useState<ValidationSummary | null>(null);
   const [recommendations, setRecommendations] = useState<RankedRecommendation[]>([]);
   const [providerStatuses, setProviderStatuses] = useState<ProviderQueryStatus[]>([]);
   const [hasSearched, setHasSearched] = useState(false);
+  const inFlightSearchRef = useRef(false);
 
   // Privacy & Feedback State (Opt-in ONLY — false by default)
   const [savePreferencesOptIn, setSavePreferencesOptIn] = useState(false);
@@ -160,45 +172,6 @@ export default function WellbeingCompanionPage() {
   } | null>(null);
   const isSubmittingGenRef = useRef(false);
 
-  // Initialize SpeechRecognition safely (never starts automatically)
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-    if (SpeechRec) {
-      setVoiceSupported(true);
-      const rec = new SpeechRec();
-      rec.continuous = false;
-      rec.interimResults = false;
-      rec.lang = 'en-IN';
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      rec.onresult = (event: any) => {
-        const transcript = event.results?.[0]?.[0]?.transcript || '';
-        if (transcript) {
-          setQuery((prev) => (prev ? `${prev} ${transcript}` : transcript));
-          success('Voice Captured', 'Review or edit your text before searching.');
-        }
-        setIsListening(false);
-      };
-      rec.onerror = () => {
-        setIsListening(false);
-        warning('Microphone Notice', 'Could not transcribe audio. You can type your request directly.');
-      };
-      rec.onend = () => setIsListening(false);
-      recognitionRef.current = rec;
-    }
-
-    return () => {
-      if (recognitionRef.current) {
-        try {
-          recognitionRef.current.stop();
-        } catch {
-          // ignore
-        }
-      }
-    };
-  }, [success, warning]);
-
   // Load saved opt-in preferences only if user previously opted in
   useEffect(() => {
     getCompanionPreferences(uid).then((saved) => {
@@ -215,13 +188,8 @@ export default function WellbeingCompanionPage() {
   }, [uid]);
 
   const handleToggleVoice = () => {
-    if (!voiceSupported || !recognitionRef.current) {
-      warning('Voice Input Unavailable', 'This browser does not support Web Speech voice capture.');
-      return;
-    }
-    if (isListening) {
-      recognitionRef.current.stop();
-      setIsListening(false);
+    if (voice.isListening) {
+      voice.stopCapture();
       return;
     }
     if (!voiceConsentGranted) {
@@ -231,21 +199,18 @@ export default function WellbeingCompanionPage() {
         'Voice input runs only while active so you can dictate your music request. Click Stop anytime.'
       );
     }
-    try {
-      recognitionRef.current.start();
-      setIsListening(true);
-    } catch {
-      setIsListening(false);
-    }
+    voice.startCapture();
   };
 
   const handleSearch = async (overrideQuery?: string) => {
+    if (inFlightSearchRef.current) return;
     const activeQuery = (overrideQuery !== undefined ? overrideQuery : query).trim();
     if (!activeQuery && !mood && language === 'Any' && genre === 'Any' && !preferredArtist.trim()) {
       warning('Input Needed', 'Describe what you would like to hear or pick a mood/language filter.');
       return;
     }
 
+    inFlightSearchRef.current = true;
     setIsSearching(true);
     setSearchError(null);
     setHasSearched(true);
@@ -275,8 +240,16 @@ export default function WellbeingCompanionPage() {
 
       setSafety(data.safety || null);
       setExtractedPrefs(data.preferences || null);
+      setValidation(data.validation || null);
       setRecommendations(Array.isArray(data.recommendations) ? data.recommendations : []);
       setProviderStatuses(Array.isArray(data.providerStatuses) ? data.providerStatuses : []);
+
+      // If the user explicitly asked for an original track, surface and pre-fill the composer cleanly.
+      if (data.preferences?.intentAction === 'generate_original' && !data.safety?.prioritizeCrisisHelp) {
+        setShowGenerator(true);
+        if (activeQuery) setGenTheme(activeQuery);
+        setGenInstrumental(Boolean(data.preferences?.instrumentalOnly));
+      }
 
       // Save non-clinical musical preferences ONLY if user opted in
       if (savePreferencesOptIn && !data.safety?.prioritizeCrisisHelp) {
@@ -297,6 +270,7 @@ export default function WellbeingCompanionPage() {
       setSearchError(msg);
       error('Search Error', msg);
     } finally {
+      inFlightSearchRef.current = false;
       setIsSearching(false);
     }
   };
@@ -601,19 +575,30 @@ export default function WellbeingCompanionPage() {
                   className="flex-1 px-4 py-3 rounded-2xl bg-white/80 dark:bg-charcoal-950/70 border border-plum-700/20 dark:border-white/10 text-sm text-charcoal-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-champagne-400"
                 />
                 <div className="flex items-center gap-2">
-                  {voiceSupported && (
+                  {(voice.browserSupported || (voice.recorderSupported && voice.serverStt.configured)) && (
                     <button
                       type="button"
+                      disabled={voice.isTranscribing}
                       onClick={handleToggleVoice}
-                      className={`px-3.5 py-3 rounded-2xl text-xs font-bold flex items-center gap-1.5 transition-all border ${
-                        isListening
+                      className={`px-3.5 py-3 rounded-2xl text-xs font-bold flex items-center gap-1.5 transition-all border disabled:opacity-50 ${
+                        voice.isListening
                           ? 'bg-rose-600 text-white border-rose-500 animate-pulse'
-                          : 'bg-cream-100 dark:bg-charcoal-800 text-charcoal-800 dark:text-lavender-200 border-plum-700/20 dark:border-white/10 hover:border-champagne-400'
+                          : voice.state === 'requesting_permission'
+                            ? 'bg-amber-500/20 text-amber-700 dark:text-amber-300 border-amber-500/40'
+                            : 'bg-cream-100 dark:bg-charcoal-800 text-charcoal-800 dark:text-lavender-200 border-plum-700/20 dark:border-white/10 hover:border-champagne-400'
                       }`}
                       title="Optional voice dictation (only listens when clicked)"
                     >
-                      {isListening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
-                      <span>{isListening ? 'Stop Mic' : 'Voice'}</span>
+                      {voice.isListening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+                      <span>
+                        {voice.state === 'requesting_permission'
+                          ? 'Allow Mic...'
+                          : voice.isListening
+                            ? 'Stop Mic'
+                            : voice.isTranscribing
+                              ? 'Transcribing...'
+                              : 'Voice'}
+                      </span>
                     </button>
                   )}
                   <button
@@ -636,11 +621,86 @@ export default function WellbeingCompanionPage() {
                   </button>
                 </div>
               </div>
-              {isListening && (
+
+              {/* Voice Language Selector, Engine Choice & Status */}
+              <div className="flex flex-wrap items-center justify-between gap-2 mt-2.5 text-[11px]">
+                <div className="flex flex-wrap items-center gap-2">
+                  <label htmlFor="companion-voice-lang" className="text-muted font-semibold">
+                    Spoken language:
+                  </label>
+                  <select
+                    id="companion-voice-lang"
+                    value={voice.speechLang}
+                    onChange={(e) => voice.setSpeechLang(e.target.value)}
+                    className="px-2.5 py-1 rounded-lg bg-cream-100 dark:bg-charcoal-800 border border-plum-700/15 dark:border-white/10 text-[11px] text-charcoal-900 dark:text-white"
+                  >
+                    {SUPPORTED_SPEECH_LANGUAGES.map((langOpt) => (
+                      <option key={langOpt.code} value={langOpt.code}>
+                        {langOpt.label}
+                      </option>
+                    ))}
+                  </select>
+
+                  {voice.serverStt.configured && (
+                    <select
+                      aria-label="Speech recognition engine"
+                      value={voice.engineMode}
+                      onChange={(e) => voice.setEngineMode(e.target.value as 'browser' | 'server')}
+                      className="px-2.5 py-1 rounded-lg bg-cream-100 dark:bg-charcoal-800 border border-plum-700/15 dark:border-white/10 text-[11px] text-charcoal-900 dark:text-white"
+                    >
+                      <option value="browser">Browser Speech</option>
+                      <option value="server">
+                        Server Whisper ({voice.serverStt.activeProvider})
+                      </option>
+                    </select>
+                  )}
+                </div>
+
+                {voice.rawTranscript && (
+                  <button
+                    type="button"
+                    onClick={() => setShowRawTranscript((v) => !v)}
+                    className="text-[11px] font-semibold text-champagne-600 dark:text-champagne-300 hover:underline"
+                  >
+                    {showRawTranscript ? 'Hide Raw Transcript' : 'Show Raw Transcript'}
+                  </button>
+                )}
+              </div>
+
+              {voice.isListening && (
                 <p className="text-[11px] text-rose-500 font-semibold mt-1.5 flex items-center gap-1.5">
                   <span className="w-2 h-2 rounded-full bg-rose-500 animate-ping" />
-                  Microphone active for your request — click Stop Mic anytime.
+                  <span>
+                    Listening ({voice.speechLang})
+                    {voice.interimTranscript ? `: "${voice.interimTranscript}"` : ' — click Stop Mic anytime.'}
+                  </span>
                 </p>
+              )}
+
+              {voice.isTranscribing && (
+                <p className="text-[11px] text-champagne-600 dark:text-champagne-300 font-semibold mt-1.5 flex items-center gap-1.5">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  <span>Transcribing audio via {voice.serverStt.activeProvider || 'server STT'}...</span>
+                </p>
+              )}
+
+              {voice.errorMessage && (
+                <div className="mt-2 p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-800 dark:text-amber-200 flex items-center justify-between gap-2">
+                  <span>{voice.errorMessage}</span>
+                  <button
+                    type="button"
+                    onClick={voice.resetVoiceError}
+                    className="font-bold underline shrink-0"
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              )}
+
+              {showRawTranscript && voice.rawTranscript && (
+                <div className="mt-2 p-2 rounded-xl bg-cream-100/70 dark:bg-charcoal-950/50 border border-plum-700/15 dark:border-white/5 text-[11px] text-muted">
+                  <strong>Raw Speech Transcript:</strong> &ldquo;{voice.rawTranscript}&rdquo;
+                </div>
               )}
             </div>
 
@@ -987,6 +1047,17 @@ export default function WellbeingCompanionPage() {
           </div>
         )}
 
+        {/* Validation Honesty Banner (shown when strict language/artist/era constraints excluded unverified tracks) */}
+        {validation?.unverifiedNotice && !isSearching && (
+          <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-800 dark:text-amber-200 flex items-start gap-2.5">
+            <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5 text-amber-500" />
+            <div className="space-y-1">
+              <p className="font-bold">Strict Metadata Verification Notice</p>
+              <p className="leading-relaxed">{validation.unverifiedNotice}</p>
+            </div>
+          </div>
+        )}
+
         {/* Recommendations Area */}
         {(!safety || safety.allowMusicDiscovery) && (
           <div className="space-y-4">
@@ -1086,7 +1157,10 @@ export default function WellbeingCompanionPage() {
                                 Score {track.score}
                               </span>
                             </div>
-                            <p className="text-xs font-semibold text-muted truncate">{track.artist}</p>
+                            <p className="text-xs font-semibold text-muted truncate">
+                              {track.artist}
+                              {track.album ? ` • ${track.album}` : ''}
+                            </p>
                             <div className="flex flex-wrap items-center gap-1.5 mt-1.5 text-[10px] text-muted">
                               <span className="px-2 py-0.5 rounded-full bg-cream-100 dark:bg-charcoal-800 font-semibold">
                                 {track.genre}

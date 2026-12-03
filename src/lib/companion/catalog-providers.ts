@@ -16,8 +16,8 @@ interface CacheEntry<T> {
   value: T;
 }
 
-const CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes permitted response cache
-const MAX_CACHE_ENTRIES = 100;
+const CACHE_TTL_MS = 5 * 60 * 1000;
+const MAX_CACHE_ENTRIES = 120;
 const responseCache = new Map<string, CacheEntry<CatalogAdapterResponse>>();
 
 let lastMusicBrainzCallAt = 0;
@@ -54,14 +54,15 @@ async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs = 7500
   }
 }
 
-function inferTrackLanguageTag(
+export function inferTrackLanguageTag(
   textHint: string,
-  genreHint?: string
+  genreHint?: string,
+  providerTags: string[] = []
 ): { tag?: string; confidence: 'explicit' | 'provider_metadata' | 'inferred' } {
-  const lower = `${textHint} ${genreHint || ''}`.toLowerCase();
+  const tagsLower = providerTags.map((t) => t.toLowerCase()).join(' ');
   const genreLower = (genreHint || '').toLowerCase();
+  const lower = `${textHint} ${genreLower} ${tagsLower}`.toLowerCase();
 
-  // Check Unicode scripts first
   if (/[\u0980-\u09FF]/.test(textHint)) {
     return { tag: 'Bengali', confidence: 'provider_metadata' };
   }
@@ -78,140 +79,166 @@ function inferTrackLanguageTag(
     return { tag: 'Korean', confidence: 'provider_metadata' };
   }
 
-  if (/\b(bengali|bangla|rabindra|kolkata|chakma|baul)\b/.test(lower)) {
+  if (/\b(bengali|bangla|rabindra|rabindrasangeet|kolkata|chakma|baul|bengali hits)\b/.test(lower)) {
+    const isMeta = /\b(bengali|rabindra)\b/.test(genreLower) || /\b(bengali|bangla)\b/.test(tagsLower);
     return {
       tag: 'Bengali',
-      confidence: /\b(bengali|rabindra)\b/.test(genreLower) ? 'provider_metadata' : 'inferred',
+      confidence: isMeta ? 'provider_metadata' : 'inferred',
     };
-  }
-  if (/\b(bollywood|filmi|hindi|hindustani|sufi|ghazal|indian pop)\b/.test(lower)) {
-    return {
-      tag: 'Hindi',
-      confidence: /\b(bollywood|hindi|filmi|indian pop)\b/.test(genreLower) ? 'provider_metadata' : 'inferred',
-    };
-  }
-  if (/\b(punjabi|bhangra)\b/.test(lower)) {
-    return { tag: 'Punjabi', confidence: 'inferred' };
-  }
-  if (/\b(tamil|carnatic|kollywood)\b/.test(lower)) {
-    return { tag: 'Tamil', confidence: 'inferred' };
   }
 
-  // Do NOT invent a language tag when metadata has no signal
+  if (/\b(bollywood|filmi|hindi|hindi cinema|hindustani|indian pop)\b/.test(lower)) {
+    const isMeta =
+      /\b(bollywood|hindi|filmi|indian pop)\b/.test(genreLower) ||
+      /\b(hindi|bollywood|hindi cinema)\b/.test(tagsLower);
+    return {
+      tag: 'Hindi',
+      confidence: isMeta ? 'provider_metadata' : 'inferred',
+    };
+  }
+
+  if (/\b(punjabi|bhangra)\b/.test(lower)) {
+    return { tag: 'Punjabi', confidence: /\bpunjabi\b/.test(genreLower) ? 'provider_metadata' : 'inferred' };
+  }
+  if (/\b(tamil|carnatic|kollywood)\b/.test(lower)) {
+    return { tag: 'Tamil', confidence: /\btamil\b/.test(genreLower) ? 'provider_metadata' : 'inferred' };
+  }
+  if (/\b(telugu)\b/.test(lower)) {
+    return { tag: 'Telugu', confidence: /\btelugu\b/.test(genreLower) ? 'provider_metadata' : 'inferred' };
+  }
+  if (/\b(marathi)\b/.test(lower)) {
+    return { tag: 'Marathi', confidence: /\bmarathi\b/.test(genreLower) ? 'provider_metadata' : 'inferred' };
+  }
+  if (
+    /\b(english|pop|rock|country|folk|singer\/songwriter)\b/.test(genreLower) &&
+    !/\b(indian|bengali|hindi|bollywood)\b/.test(lower)
+  ) {
+    return { tag: 'English', confidence: 'inferred' };
+  }
+
   return { tag: undefined, confidence: 'inferred' };
 }
 
-/**
- * 1. Apple iTunes Search API Adapter
- * - Free public HTTP API (no credentials required, ~20 req/min guideline)
- * - Provides authorized Apple Music / iTunes store links and 30s audio previews
- */
 export async function searchItunesCatalog(
   prefs: ExtractedMusicPreferences,
-  limit = 12
+  limit = 15
 ): Promise<CatalogAdapterResponse> {
-  const primaryTerm = prefs.searchTerms[0] || prefs.rawQuery || 'peaceful acoustic';
-  const indianLangs = new Set(['Bengali', 'Hindi', 'Punjabi', 'Tamil', 'Telugu', 'Marathi']);
-  const country = indianLangs.has(prefs.language) ? 'IN' : 'IN';
-  const cacheKey = `itunes:${country}:${primaryTerm.toLowerCase()}:${limit}`;
-  const cached = getCached(cacheKey);
-  if (cached) return cached;
+  const country = 'IN';
+  const termsToRun =
+    prefs.preferredArtist || prefs.era
+      ? prefs.searchTerms.slice(0, 2)
+      : [prefs.searchTerms[0] || prefs.rawQuery || 'peaceful acoustic'];
 
-  try {
-    const params = new URLSearchParams({
-      term: primaryTerm,
-      media: 'music',
-      entity: 'song',
-      limit: String(Math.min(25, Math.max(5, limit))),
-      country,
-    });
+  const perTermTracks: CatalogTrack[] = [];
+  let hadRateLimit = false;
+  let lastErrMsg: string | undefined;
 
-    const res = await fetchWithTimeout(
-      `https://itunes.apple.com/search?${params.toString()}`,
-      { headers: { Accept: 'application/json' }, cache: 'no-store' },
-      7000
-    );
-
-    if (res.status === 429 || res.status === 403) {
-      return {
-        provider: 'itunes',
-        tracks: [],
-        status: {
-          provider: 'itunes',
-          status: 'rate_limited',
-          resultCount: 0,
-          message: 'iTunes Search rate limit reached; try again shortly.',
-        },
-      };
+  for (const term of termsToRun) {
+    const cacheKey = `itunes:${country}:${term.toLowerCase()}:${limit}`;
+    const cached = getCached(cacheKey);
+    if (cached) {
+      perTermTracks.push(...cached.tracks);
+      continue;
     }
 
-    if (!res.ok) {
-      return {
-        provider: 'itunes',
-        tracks: [],
-        status: {
-          provider: 'itunes',
-          status: 'error',
-          resultCount: 0,
-          message: `iTunes Search returned HTTP ${res.status}.`,
-        },
-      };
-    }
-
-    const json = (await res.json()) as {
-      results?: Array<{
-        trackId?: number;
-        trackName?: string;
-        artistName?: string;
-        collectionName?: string;
-        releaseDate?: string;
-        primaryGenreName?: string;
-        trackTimeMillis?: number;
-        artworkUrl100?: string;
-        previewUrl?: string;
-        trackViewUrl?: string;
-      }>;
-    };
-
-    const tracks: CatalogTrack[] = (json.results || [])
-      .filter((r) => r.trackId && r.trackName && r.artistName && r.trackViewUrl)
-      .map((r) => {
-        const year = r.releaseDate ? Number(r.releaseDate.slice(0, 4)) : undefined;
-        const hint = `${r.trackName} ${r.artistName || ''} ${r.collectionName || ''}`;
-        const langInfo = inferTrackLanguageTag(hint, r.primaryGenreName);
-        const preview = typeof r.previewUrl === 'string' && r.previewUrl.startsWith('http') ? r.previewUrl : null;
-
-        return {
-          id: `itunes:${r.trackId}`,
-          provider: 'itunes',
-          providerTrackId: String(r.trackId),
-          title: r.trackName!,
-          artist: r.artistName!,
-          album: r.collectionName || undefined,
-          releaseYear: year && !isNaN(year) ? year : undefined,
-          languageTag: langInfo.tag,
-          languageConfidence: langInfo.confidence,
-          genre: r.primaryGenreName || 'Music',
-          moodTags: [],
-          moodTagsSource: 'inferred',
-          durationMs: r.trackTimeMillis,
-          artworkUrl: r.artworkUrl100?.replace('100x100bb', '300x300bb') || r.artworkUrl100,
-          previewUrl: preview,
-          playbackAvailable: Boolean(preview),
-          authorizedUrl: r.trackViewUrl!,
-          authorizedDestinationLabel: 'Listen on Apple Music / iTunes',
-          attributedSources: ['itunes'],
-        };
+    try {
+      const params = new URLSearchParams({
+        term,
+        media: 'music',
+        entity: 'song',
+        limit: String(Math.min(25, Math.max(8, limit))),
+        country,
       });
 
-    const result: CatalogAdapterResponse = {
+      const res = await fetchWithTimeout(
+        `https://itunes.apple.com/search?${params.toString()}`,
+        { headers: { Accept: 'application/json' }, cache: 'no-store' },
+        7000
+      );
+
+      if (res.status === 429 || res.status === 403) {
+        hadRateLimit = true;
+        continue;
+      }
+
+      if (!res.ok) {
+        lastErrMsg = `iTunes Search returned HTTP ${res.status}.`;
+        continue;
+      }
+
+      const json = (await res.json()) as {
+        results?: Array<{
+          trackId?: number;
+          trackName?: string;
+          artistName?: string;
+          collectionName?: string;
+          releaseDate?: string;
+          primaryGenreName?: string;
+          trackTimeMillis?: number;
+          artworkUrl100?: string;
+          previewUrl?: string;
+          trackViewUrl?: string;
+        }>;
+      };
+
+      const tracks: CatalogTrack[] = (json.results || [])
+        .filter((r) => r.trackId && r.trackName && r.artistName && r.trackViewUrl)
+        .map((r) => {
+          const year = r.releaseDate ? Number(r.releaseDate.slice(0, 4)) : undefined;
+          const hint = `${r.trackName} ${r.artistName || ''} ${r.collectionName || ''}`;
+          const langInfo = inferTrackLanguageTag(hint, r.primaryGenreName);
+          const preview =
+            typeof r.previewUrl === 'string' && r.previewUrl.startsWith('http') ? r.previewUrl : null;
+
+          return {
+            id: `itunes:${r.trackId}`,
+            provider: 'itunes',
+            providerTrackId: String(r.trackId),
+            title: r.trackName!,
+            artist: r.artistName!,
+            album: r.collectionName || undefined,
+            releaseYear: year && !isNaN(year) ? year : undefined,
+            languageTag: langInfo.tag,
+            languageConfidence: langInfo.confidence,
+            genre: r.primaryGenreName || 'Music',
+            moodTags: [],
+            moodTagsSource: 'inferred',
+            durationMs: r.trackTimeMillis,
+            artworkUrl: r.artworkUrl100?.replace('100x100bb', '300x300bb') || r.artworkUrl100,
+            previewUrl: preview,
+            playbackAvailable: Boolean(preview),
+            authorizedUrl: r.trackViewUrl!,
+            authorizedDestinationLabel: 'Listen on Apple Music / iTunes',
+            attributedSources: ['itunes'],
+          };
+        });
+
+      const entry: CatalogAdapterResponse = {
+        provider: 'itunes',
+        tracks,
+        status: { provider: 'itunes', status: 'ok', resultCount: tracks.length },
+      };
+      setCached(cacheKey, entry);
+      perTermTracks.push(...tracks);
+    } catch (err) {
+      lastErrMsg = err instanceof Error ? err.message : 'Failed to query iTunes catalog.';
+    }
+  }
+
+  const dedupedItunes = deduplicateCatalogTracks(perTermTracks);
+  if (dedupedItunes.length === 0 && hadRateLimit) {
+    return {
       provider: 'itunes',
-      tracks,
-      status: { provider: 'itunes', status: 'ok', resultCount: tracks.length },
+      tracks: [],
+      status: {
+        provider: 'itunes',
+        status: 'rate_limited',
+        resultCount: 0,
+        message: 'iTunes Search rate limit reached; try again shortly.',
+      },
     };
-    setCached(cacheKey, result);
-    return result;
-  } catch (err) {
+  }
+  if (dedupedItunes.length === 0 && lastErrMsg) {
     return {
       provider: 'itunes',
       tracks: [],
@@ -219,26 +246,31 @@ export async function searchItunesCatalog(
         provider: 'itunes',
         status: 'error',
         resultCount: 0,
-        message: err instanceof Error ? err.message : 'Failed to query iTunes catalog.',
+        message: lastErrMsg,
       },
     };
   }
+
+  return {
+    provider: 'itunes',
+    tracks: dedupedItunes,
+    status: { provider: 'itunes', status: 'ok', resultCount: dedupedItunes.length },
+  };
 }
 
-/**
- * 2. MusicBrainz WS/2 Metadata Adapter
- * - CC0 public-domain metadata, no key required
- * - Strictly enforces User-Agent requirement and >= 1.1s spacing between live requests
- */
 export async function searchMusicBrainzCatalog(
   prefs: ExtractedMusicPreferences,
-  limit = 10
+  limit = 15
 ): Promise<CatalogAdapterResponse> {
   const contact = process.env.SUPPORT_EMAIL?.trim() || 'support@sonicforge.ai';
   const terms: string[] = [];
 
   if (prefs.preferredArtist) {
-    terms.push(`artist:"${prefs.preferredArtist.replace(/"/g, '')}"`);
+    const cleanArtist = prefs.preferredArtist.replace(/"/g, '');
+    terms.push(`artist:"${cleanArtist}"`);
+    if (prefs.requestedSongTitle) {
+      terms.push(`recording:"${prefs.requestedSongTitle.replace(/"/g, '')}"`);
+    }
   } else if (prefs.language !== 'Any') {
     const langLower = prefs.language.toLowerCase();
     if (langLower === 'bengali') {
@@ -257,13 +289,16 @@ export async function searchMusicBrainzCatalog(
     if (keywordPart) terms.push(keywordPart);
   }
 
+  if (prefs.era) {
+    terms.push(`firstreleasedate:[${prefs.era.startYear} TO ${prefs.era.endYear}]`);
+  }
+
   const luceneQuery = terms.join(' AND ') || 'acoustic';
   const cacheKey = `mb:${luceneQuery.toLowerCase()}:${limit}`;
   const cached = getCached(cacheKey);
   if (cached) return cached;
 
-  try {
-    // Respect MusicBrainz 1 req/sec rate limit
+  const queryOnce = async (): Promise<Response> => {
     const elapsedSinceLast = Date.now() - lastMusicBrainzCallAt;
     if (elapsedSinceLast < 1100) {
       await new Promise((resolve) => setTimeout(resolve, 1100 - elapsedSinceLast));
@@ -272,11 +307,11 @@ export async function searchMusicBrainzCatalog(
 
     const params = new URLSearchParams({
       query: luceneQuery,
-      limit: String(Math.min(20, Math.max(5, limit))),
+      limit: String(Math.min(25, Math.max(5, limit))),
       fmt: 'json',
     });
 
-    const res = await fetchWithTimeout(
+    return fetchWithTimeout(
       `https://musicbrainz.org/ws/2/recording/?${params.toString()}`,
       {
         headers: {
@@ -287,6 +322,13 @@ export async function searchMusicBrainzCatalog(
       },
       8000
     );
+  };
+
+  try {
+    let res = await queryOnce();
+    if (res.status === 503 || res.status === 429) {
+      res = await queryOnce();
+    }
 
     if (res.status === 503 || res.status === 429) {
       return {
@@ -334,15 +376,18 @@ export async function searchMusicBrainzCatalog(
           .map((a) => a.name)
           .filter((n): n is string => Boolean(n));
         const artist = artistNames.join(', ') || 'Unknown Artist';
-        const album = rec.releases?.[0]?.title;
+        const releaseTitles = (rec.releases || [])
+          .map((r) => r.title)
+          .filter((t): t is string => Boolean(t));
+        const album = releaseTitles[0];
         const yearStr = rec['first-release-date']?.slice(0, 4);
         const year = yearStr ? Number(yearStr) : undefined;
         const tags = (rec.tags || [])
           .map((t) => t.name)
           .filter((t): t is string => Boolean(t));
 
-        const hint = `${rec.title} ${artist} ${album || ''} ${tags.join(' ')}`;
-        const langInfo = inferTrackLanguageTag(hint, tags[0]);
+        const hint = `${rec.title} ${artist} ${releaseTitles.join(' ')}`;
+        const langInfo = inferTrackLanguageTag(hint, tags[0], tags);
 
         return {
           id: `musicbrainz:${rec.id}`,
@@ -389,12 +434,6 @@ export async function searchMusicBrainzCatalog(
   }
 }
 
-/**
- * 3. Spotify Web API Adapter (Optional Client Credentials Flow)
- * - Uses SPOTIFY_CLIENT_ID and SPOTIFY_CLIENT_SECRET server-side only
- * - Never feeds Spotify content to AI training; links externally via open.spotify.com
- * - Honestly marks playbackAvailable=false when Spotify returns preview_url=null
- */
 async function getSpotifyAccessToken(): Promise<string | null> {
   const clientId = process.env.SPOTIFY_CLIENT_ID?.trim();
   const clientSecret = process.env.SPOTIFY_CLIENT_SECRET?.trim();
@@ -520,10 +559,11 @@ export async function searchSpotifyCatalog(
     const tracks: CatalogTrack[] = (json.tracks?.items || [])
       .filter((item) => item.id && item.name && item.external_urls?.spotify)
       .map((item) => {
-        const artist = (item.artists || [])
-          .map((a) => a.name)
-          .filter(Boolean)
-          .join(', ') || 'Unknown Artist';
+        const artist =
+          (item.artists || [])
+            .map((a) => a.name)
+            .filter(Boolean)
+            .join(', ') || 'Unknown Artist';
         const yearStr = item.album?.release_date?.slice(0, 4);
         const year = yearStr ? Number(yearStr) : undefined;
         const langInfo = inferTrackLanguageTag(`${item.name} ${artist} ${item.album?.name || ''}`);
@@ -589,8 +629,11 @@ export function deduplicateCatalogTracks(tracks: CatalogTrack[]): CatalogTrack[]
 
   for (const track of tracks) {
     const isrcKey = track.isrc?.trim().toUpperCase();
-    const titleArtistKey = `${normalizeDedupText(track.title)}::${normalizeDedupText(track.artist.split(',')[0] || track.artist)}`;
-    const existingKey = (isrcKey && isrcToKey.get(isrcKey)) || (byKey.has(titleArtistKey) ? titleArtistKey : null);
+    const titleArtistKey = `${normalizeDedupText(track.title)}::${normalizeDedupText(
+      track.artist.split(',')[0] || track.artist
+    )}`;
+    const existingKey =
+      (isrcKey && isrcToKey.get(isrcKey)) || (byKey.has(titleArtistKey) ? titleArtistKey : null);
 
     if (!existingKey) {
       byKey.set(titleArtistKey, { ...track });
@@ -601,14 +644,19 @@ export function deduplicateCatalogTracks(tracks: CatalogTrack[]): CatalogTrack[]
     const existing = byKey.get(existingKey)!;
     const mergedSources = Array.from(new Set([...existing.attributedSources, ...track.attributedSources]));
     const mergedTags = Array.from(new Set([...existing.moodTags, ...track.moodTags])).slice(0, 6);
-
-    // Prefer entry with playable previewUrl or artwork while preserving metadata & ISRC/MBID
     const preferIncomingPlayback = !existing.previewUrl && Boolean(track.previewUrl);
 
     byKey.set(existingKey, {
       ...existing,
       isrc: existing.isrc || track.isrc,
       mbid: existing.mbid || track.mbid,
+      languageTag: existing.languageTag || track.languageTag,
+      languageConfidence:
+        existing.languageConfidence === 'provider_metadata'
+          ? existing.languageConfidence
+          : track.languageTag
+          ? track.languageConfidence
+          : existing.languageConfidence,
       artworkUrl: existing.artworkUrl || track.artworkUrl,
       previewUrl: existing.previewUrl || track.previewUrl || null,
       playbackAvailable: Boolean(existing.previewUrl || track.previewUrl),
@@ -628,15 +676,12 @@ export function deduplicateCatalogTracks(tracks: CatalogTrack[]): CatalogTrack[]
   return Array.from(byKey.values());
 }
 
-/**
- * Executes parallel search across enabled external catalogue providers with graceful fallback.
- */
 export async function searchGlobalCatalog(
   prefs: ExtractedMusicPreferences
 ): Promise<{ tracks: CatalogTrack[]; providerStatuses: ProviderQueryStatus[] }> {
   const responses = await Promise.all([
-    searchItunesCatalog(prefs, 12),
-    searchMusicBrainzCatalog(prefs, 10),
+    searchItunesCatalog(prefs, 16),
+    searchMusicBrainzCatalog(prefs, 16),
     searchSpotifyCatalog(prefs, 10),
   ]);
 

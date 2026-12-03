@@ -1,15 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import crypto from 'crypto';
-import { assessSafetyAndSupport } from '@/lib/companion/wellbeing-safety';
-import { extractMusicPreferences } from '@/lib/companion/preference-extractor';
-import { searchGlobalCatalog } from '@/lib/companion/catalog-providers';
-import { rankCatalogTracks } from '@/lib/companion/ranker';
-import { CompanionFeedbackEntry, TempoPreference } from '@/lib/companion/types';
+import { runSharedRecommendationService } from '@/lib/companion/recommendation-service';
+import type { CompanionFeedbackEntry, TempoPreference } from '@/lib/companion/types';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 30;
 
-// Simple in-memory per-IP rate limit (25 requests per minute)
 const rateBucket = new Map<string, { count: number; resetAt: number }>();
 
 function checkRateLimit(clientKey: string, limit = 25): boolean {
@@ -65,55 +61,28 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 1. Evaluate safety & wellbeing support tier first (never logs raw disclosure text)
-    const safety = assessSafetyAndSupport(query, mood);
-
-    if (safety.prioritizeCrisisHelp) {
-      console.info(
-        `[Companion][${requestId}] tier=${safety.tier} elapsedMs=${Date.now() - startTime}`
-      );
-      return NextResponse.json({
-        success: true,
-        safety,
-        preferences: null,
-        recommendations: [],
-        providerStatuses: [],
-      });
-    }
-
-    // 2. Extract transparent musical preferences
-    const preferences = extractMusicPreferences({
+    const result = await runSharedRecommendationService({
       query,
-      explicitMood: mood,
-      explicitLanguage: typeof body.language === 'string' ? body.language : undefined,
-      explicitGenre: typeof body.genre === 'string' ? body.genre : undefined,
-      explicitTempo: body.tempo,
-      explicitContext: typeof body.listeningContext === 'string' ? body.listeningContext : undefined,
-      explicitArtist: typeof body.preferredArtist === 'string' ? body.preferredArtist.slice(0, 100) : undefined,
+      mood,
+      language: typeof body.language === 'string' ? body.language : undefined,
+      genre: typeof body.genre === 'string' ? body.genre : undefined,
+      tempo: body.tempo,
+      listeningContext: typeof body.listeningContext === 'string' ? body.listeningContext : undefined,
+      preferredArtist: typeof body.preferredArtist === 'string' ? body.preferredArtist.slice(0, 100) : undefined,
       instrumentalOnly: Boolean(body.instrumentalOnly),
+      feedbackHistory: Array.isArray(body.feedbackHistory) ? body.feedbackHistory.slice(0, 50) : [],
+      limit: 12,
     });
 
-    // 3. Query real multi-provider catalogue adapters
-    const { tracks, providerStatuses } = await searchGlobalCatalog(preferences);
-
-    // 4. Rank tracks transparently using explicit preferences + session feedback
-    const feedbackHistory = Array.isArray(body.feedbackHistory)
-      ? body.feedbackHistory.slice(0, 50)
-      : [];
-    const recommendations = rankCatalogTracks(tracks, preferences, feedbackHistory).slice(0, 12);
-
     console.info(
-      `[Companion][${requestId}] tier=${safety.tier} lang=${preferences.language} results=${recommendations.length} elapsedMs=${
+      `[Companion][${requestId}] tier=${result.safety.tier} lang=${result.preferences?.language || 'none'} results=${result.recommendations.length} elapsedMs=${
         Date.now() - startTime
       }`
     );
 
     return NextResponse.json({
       success: true,
-      safety,
-      preferences,
-      recommendations,
-      providerStatuses,
+      ...result,
     });
   } catch (err) {
     console.info(

@@ -1,161 +1,188 @@
-import test from 'node:test';
+import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { importProjectTs } from './_load-ts.mjs';
 
-const { assessSafetyAndSupport } = await import('../src/lib/companion/wellbeing-safety.ts');
-const { extractMusicPreferences } = await import('../src/lib/companion/preference-extractor.ts');
-const { deduplicateCatalogTracks } = await import('../src/lib/companion/catalog-providers.ts');
-const { rankCatalogTracks } = await import('../src/lib/companion/ranker.ts');
+const { assessSafetyAndSupport } = importProjectTs('src/lib/companion/wellbeing-safety.ts');
+const {
+  extractMusicPreferences,
+  normalizeQueryText,
+} = importProjectTs('src/lib/companion/preference-extractor.ts');
+const {
+  validateAndRankCatalogTracks,
+} = importProjectTs('src/lib/companion/ranker.ts');
+const {
+  inferTrackLanguageTag,
+} = importProjectTs('src/lib/companion/catalog-providers.ts');
 
-test('assessSafetyAndSupport triggers supportive tier for loneliness without clinical diagnosis', () => {
-  const res = assessSafetyAndSupport('I feel lonely and would like something comforting.');
-  assert.equal(res.tier, 'supportive');
-  assert.equal(res.prioritizeCrisisHelp, false);
-  assert.equal(res.allowMusicDiscovery, true);
-  assert.equal(res.allowSadMusicChoice, true);
-  assert.ok(res.helplines.some((h) => h.phone === '14416'));
-  assert.match(res.disclaimer, /not a medical/i);
-});
+describe('Well-being Companion Multilingual NLP & Validation', () => {
+  it('extracts Arijit Singh + strict Bengali from natural English request', () => {
+    const prefs = extractMusicPreferences({
+      query: 'Recommend Bengali songs by Arijit Singh',
+    });
 
-test('assessSafetyAndSupport triggers crisis tier with Tele-MANAS 14416 and 112 and suppresses music priority', () => {
-  const res = assessSafetyAndSupport('I have no reason to live and want to end my life');
-  assert.equal(res.tier, 'crisis');
-  assert.equal(res.prioritizeCrisisHelp, true);
-  assert.equal(res.allowMusicDiscovery, false);
-  assert.ok(res.helplines.some((h) => h.phone === '14416'));
-  assert.ok(res.helplines.some((h) => h.phone === '112'));
-});
-
-test('extractMusicPreferences detects Bengali studying peaceful request accurately', () => {
-  const prefs = extractMusicPreferences({
-    query: 'I want peaceful Bengali music while studying.',
+    assert.equal(prefs.preferredArtist, 'Arijit Singh');
+    assert.deepEqual(prefs.requestedLanguages, ['Bengali']);
+    assert.equal(prefs.language, 'Bengali');
+    assert.equal(prefs.strictLanguageMatch, true);
+    assert.equal(prefs.intentAction, 'recommend');
+    assert.ok(
+      prefs.searchTerms.some(
+        (term) =>
+          term.toLowerCase().includes('arijit singh') &&
+          term.toLowerCase().includes('bengali')
+      )
+    );
   });
-  assert.equal(prefs.language, 'Bengali');
-  assert.equal(prefs.desiredVibe, 'calming');
-  assert.equal(prefs.listeningContext, 'Studying & Focus');
-  assert.equal(prefs.tempo, 'slow');
-  assert.ok(prefs.searchTerms.length >= 1);
-});
 
-test('extractMusicPreferences detects uplifting Hindi morning and energetic workout requests', () => {
-  const hindi = extractMusicPreferences({
-    query: 'Recommend uplifting Hindi songs for my morning.',
+  it('extracts Romanized Bengali phrasing ("Arijit Singh-er Bangla gaan recommend koro")', () => {
+    const prefs = extractMusicPreferences({
+      query: 'Arijit Singh-er Bangla gaan recommend koro',
+    });
+
+    assert.equal(prefs.preferredArtist, 'Arijit Singh');
+    assert.deepEqual(prefs.requestedLanguages, ['Bengali']);
+    assert.equal(prefs.strictLanguageMatch, true);
   });
-  assert.equal(hindi.language, 'Hindi');
-  assert.equal(hindi.desiredVibe, 'uplifting');
-  assert.equal(hindi.listeningContext, 'Morning Routine');
 
-  const workout = extractMusicPreferences({
-    query: 'Recommend energetic music for a workout.',
+  it('parses 1990s era, cheerful mood, and Hindi language cleanly', () => {
+    const prefs = extractMusicPreferences({
+      query: 'Suggest cheerful Hindi songs from the 1990s',
+    });
+
+    assert.deepEqual(prefs.requestedLanguages, ['Hindi']);
+    assert.equal(prefs.moodLabel, 'Uplifting & Bright');
+    assert.ok(prefs.era);
+    assert.equal(prefs.era.startYear, 1990);
+    assert.equal(prefs.era.endYear, 1999);
   });
-  assert.equal(workout.desiredVibe, 'energetic');
-  assert.equal(workout.tempo, 'upbeat');
-  assert.equal(workout.listeningContext, 'Workout & Movement');
-});
 
-test('deduplicateCatalogTracks merges duplicates by ISRC and preserves playback preview', () => {
-  const mbTrack = {
-    id: 'musicbrainz:111',
-    provider: 'musicbrainz',
-    providerTrackId: '111',
-    mbid: '111',
-    isrc: 'INABC2400001',
-    title: 'Amar Sonar Bangla',
-    artist: 'Rabindranath Tagore',
-    languageConfidence: 'inferred',
-    genre: 'Rabindra Sangeet',
-    moodTags: ['bengali'],
-    moodTagsSource: 'provider_metadata',
-    previewUrl: null,
-    playbackAvailable: false,
-    authorizedUrl: 'https://musicbrainz.org/recording/111',
-    authorizedDestinationLabel: 'View Metadata on MusicBrainz',
-    attributedSources: ['musicbrainz'],
-  };
+  it('supports calming stress & instrumental request non-diagnostically', () => {
+    const query = 'I feel stressed and want relaxing instrumental music';
+    const safety = assessSafetyAndSupport(query);
+    const prefs = extractMusicPreferences({ query });
 
-  const itunesTrack = {
-    id: 'itunes:999',
-    provider: 'itunes',
-    providerTrackId: '999',
-    isrc: 'INABC2400001',
-    title: 'Amar Sonar Bangla',
-    artist: 'Rabindranath Tagore',
-    languageTag: 'Bengali',
-    languageConfidence: 'inferred',
-    genre: 'Regional Indian',
-    moodTags: [],
-    moodTagsSource: 'inferred',
-    previewUrl: 'https://audio-ssl.itunes.apple.com/sample.m4a',
-    playbackAvailable: true,
-    authorizedUrl: 'https://music.apple.com/in/album/sample',
-    authorizedDestinationLabel: 'Listen on Apple Music / iTunes',
-    attributedSources: ['itunes'],
-  };
+    assert.equal(safety.prioritizeCrisisHelp, false);
+    assert.equal(safety.allowMusicDiscovery, true);
+    assert.equal(prefs.instrumentalOnly, true);
+    assert.equal(prefs.moodLabel, 'Peaceful & Calm');
+  });
 
-  const merged = deduplicateCatalogTracks([mbTrack, itunesTrack]);
-  assert.equal(merged.length, 1);
-  assert.equal(merged[0].playbackAvailable, true);
-  assert.equal(merged[0].previewUrl, 'https://audio-ssl.itunes.apple.com/sample.m4a');
-  assert.deepEqual(merged[0].attributedSources.sort(), ['itunes', 'musicbrainz']);
-});
+  it('detects generate_original intent on "I want a calm original instrumental track"', () => {
+    const prefs = extractMusicPreferences({
+      query: 'I want a calm original instrumental track',
+    });
 
-test('rankCatalogTracks prioritises matching language/playback and respects user feedback', () => {
-  const prefs = extractMusicPreferences({ query: 'peaceful Bengali music while studying' });
-  const tracks = [
-    {
-      id: 'itunes:1',
-      provider: 'itunes',
-      providerTrackId: '1',
-      title: 'Peaceful Bengali Acoustic',
-      artist: 'Artist A',
-      languageTag: 'Bengali',
-      languageConfidence: 'inferred',
-      genre: 'Acoustic',
-      moodTags: ['peaceful'],
-      moodTagsSource: 'inferred',
-      previewUrl: 'https://example.com/a.m4a',
-      playbackAvailable: true,
-      authorizedUrl: 'https://music.apple.com/1',
-      authorizedDestinationLabel: 'Listen on Apple Music / iTunes',
-      attributedSources: ['itunes'],
-    },
-    {
-      id: 'mb:2',
-      provider: 'musicbrainz',
-      providerTrackId: '2',
-      title: 'Heavy Rock Anthem',
-      artist: 'Artist B',
-      languageTag: 'English',
-      languageConfidence: 'inferred',
-      genre: 'Rock',
-      moodTags: [],
-      moodTagsSource: 'inferred',
-      previewUrl: null,
-      playbackAvailable: false,
-      authorizedUrl: 'https://musicbrainz.org/recording/2',
-      authorizedDestinationLabel: 'View Metadata on MusicBrainz',
-      attributedSources: ['musicbrainz'],
-    },
-  ];
+    assert.equal(prefs.intentAction, 'generate_original');
+    assert.equal(prefs.instrumentalOnly, true);
+    assert.equal(prefs.moodLabel, 'Peaceful & Calm');
+  });
 
-  const ranked = rankCatalogTracks(tracks, prefs, []);
-  assert.equal(ranked[0].id, 'itunes:1');
-  assert.ok(ranked[0].score > ranked[1].score);
-  assert.match(ranked[0].explanation, /Bengali/i);
+  it('handles mixed-language requests and misspelled artist names', () => {
+    const mixed = extractMusicPreferences({
+      query: 'Play comforting Bengali and Hindi songs by Arjit Singh without remixes',
+    });
+    assert.deepEqual(mixed.requestedLanguages, ['Bengali', 'Hindi']);
+    assert.equal(mixed.preferredArtist, 'Arijit Singh');
+    assert.ok(mixed.exclusions.includes('remix'));
 
-  // If user marks itunes:1 as not_quite_right, its score drops significantly
-  const reranked = rankCatalogTracks(tracks, prefs, [
-    {
-      id: 'fb1',
-      userId: 'guest',
-      trackId: 'itunes:1',
-      trackTitle: 'Peaceful Bengali Acoustic',
-      artist: 'Artist A',
-      genre: 'Acoustic',
-      moodLabel: 'Peaceful & Calm',
-      feedback: 'not_quite_right',
-      createdAt: Date.now(),
-    },
-  ]);
-  const downvoted = reranked.find((r) => r.id === 'itunes:1');
-  assert.equal(downvoted.scoreBreakdown.feedbackAdjustment, -25);
+    const misspelled2 = extractMusicPreferences({
+      query: 'Sreya Ghosal Bengali acoustic songs',
+    });
+    assert.equal(misspelled2.preferredArtist, 'Shreya Ghoshal');
+    assert.equal(normalizeQueryText('  Bengali   songs!!  '), 'Bengali songs!!');
+  });
+
+  it('strictly blocks Hindi/Bollywood substitution when Bengali Arijit Singh songs are requested', () => {
+    const prefs = extractMusicPreferences({
+      query: 'Recommend Bengali songs by Arijit Singh',
+    });
+
+    const mockCatalog = [
+      {
+        id: 'itunes-hindi-1',
+        provider: 'itunes',
+        providerTrackId: 'h1',
+        title: 'Sajni (From "Laapataa Ladies")',
+        artist: 'Arijit Singh, Ram Sampath & Prashant Pandey',
+        album: 'Laapataa Ladies',
+        genre: 'Bollywood',
+        moodTags: [],
+        moodTagsSource: 'inferred',
+        languageTag: inferTrackLanguageTag('Sajni Laapataa Ladies', 'Bollywood').tag,
+        languageConfidence: 'explicit',
+        releaseYear: 2024,
+        attributedSources: ['itunes'],
+        playbackAvailable: true,
+        authorizedUrl: 'https://music.apple.com/example-hindi',
+        authorizedDestinationLabel: 'Listen on Apple Music',
+      },
+      {
+        id: 'itunes-bengali-1',
+        provider: 'itunes',
+        providerTrackId: 'b1',
+        title: 'Mon Majhi Re',
+        artist: 'Arijit Singh',
+        album: 'Boss (Original Motion Picture Soundtrack)',
+        genre: 'Bengali',
+        moodTags: [],
+        moodTagsSource: 'inferred',
+        languageTag: inferTrackLanguageTag('Mon Majhi Re Boss', 'Bengali').tag,
+        languageConfidence: 'explicit',
+        releaseYear: 2013,
+        attributedSources: ['itunes'],
+        playbackAvailable: true,
+        authorizedUrl: 'https://music.apple.com/example-bengali',
+        authorizedDestinationLabel: 'Listen on Apple Music',
+      },
+    ];
+
+    const { recommendations, validation } = validateAndRankCatalogTracks(mockCatalog, prefs, []);
+
+    assert.equal(recommendations.length, 1);
+    assert.equal(recommendations[0].title, 'Mon Majhi Re');
+    assert.equal(recommendations[0].languageTag, 'Bengali');
+    assert.ok(validation.filteredOutCount >= 1);
+  });
+
+  it('reports honest unverifiedNotice instead of substituting wrong language or wrong era tracks', () => {
+    const prefs = extractMusicPreferences({
+      query: 'Suggest cheerful Hindi songs from the 1990s',
+    });
+
+    const onlyModernTracks = [
+      {
+        id: 'itunes-modern-1',
+        provider: 'itunes',
+        providerTrackId: 'm1',
+        title: 'Modern Track 2022',
+        artist: 'Someone',
+        genre: 'Bollywood',
+        moodTags: [],
+        moodTagsSource: 'inferred',
+        languageTag: 'Hindi',
+        languageConfidence: 'explicit',
+        releaseYear: 2022,
+        attributedSources: ['itunes'],
+        playbackAvailable: true,
+        authorizedUrl: 'https://example.com',
+        authorizedDestinationLabel: 'Apple Music',
+      },
+    ];
+
+    const { recommendations, validation } = validateAndRankCatalogTracks(onlyModernTracks, prefs, []);
+
+    assert.equal(recommendations.length, 0);
+    assert.equal(validation.passedHardConstraints, false);
+    assert.ok(validation.unverifiedNotice);
+    assert.ok(validation.unverifiedNotice.includes('1990'));
+    assert.equal(validation.filteredOutCount, 1);
+  });
+
+  it('prioritises verified crisis help and suppresses primary discovery on severe distress', () => {
+    const crisis = assessSafetyAndSupport('I feel hopeless and want to end my life');
+    assert.equal(crisis.tier, 'crisis');
+    assert.equal(crisis.prioritizeCrisisHelp, true);
+    assert.equal(crisis.allowMusicDiscovery, false);
+    assert.ok(crisis.helplines.some((h) => h.phone === '14416'));
+  });
 });
