@@ -58,6 +58,25 @@ service cloud.firestore {
       allow update, delete: if isAuthenticated() && resource.data.userId == request.auth.uid;
     }
 
+    // 8. SonicPod Ephemeral Companion Display Relay (unlistable, unguessable doc ID + expiry check)
+    match /sonicpod_sessions/{sessionId} {
+      allow list: if false;
+      allow get: if resource == null || resource.data.expiresAt > request.time.toMillis();
+      allow create: if request.resource.data.keys().hasAll(['code', 'hostTokenHash', 'expiresAt', 'updatedAt', 'state'])
+        && request.resource.data.code is string
+        && request.resource.data.hostTokenHash is string
+        && request.resource.data.expiresAt is int;
+      allow update: if resource != null
+        && (
+          request.resource.data.hostTokenHash == resource.data.hostTokenHash
+          || (
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayConnected', 'disconnected', 'updatedAt'])
+            && request.resource.data.hostTokenHash == resource.data.hostTokenHash
+          )
+        );
+      allow delete: if resource != null;
+    }
+
     // Default deny all other collections
     match /{document=**} {
       allow read, write: if false;

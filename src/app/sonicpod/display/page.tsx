@@ -17,9 +17,14 @@ import {
   WifiOff,
   CheckCircle2,
   AlertCircle,
+  RefreshCw,
 } from 'lucide-react';
 import type { LyricsLookupResult } from '@/lib/companion/lyrics-lookup';
 import type { SonicPodDisplayState } from '@/lib/sonicpod/pairing-store';
+import {
+  acknowledgePhoneDisplayInFirestore,
+  subscribeSonicPodCloudRelay,
+} from '@/lib/sonicpod/cloud-relay';
 import { formatTime } from '@/lib/utils';
 
 interface PublicPairingSnapshot {
@@ -33,27 +38,68 @@ interface PublicPairingSnapshot {
   state: SonicPodDisplayState;
 }
 
+type ConnectionState =
+  | 'idle'
+  | 'connecting'
+  | 'live_sse'
+  | 'live_firestore'
+  | 'polling'
+  | 'reconnecting'
+  | 'expired'
+  | 'unauthorized'
+  | 'disconnected'
+  | 'error';
+
+function parseManualPairInput(rawInput: string): {
+  code: string;
+  pairSecret?: string;
+  mode?: string;
+} {
+  const trimmed = rawInput.trim();
+  if (/^https?:\/\//i.test(trimmed) || trimmed.includes('/sonicpod/display')) {
+    try {
+      const parsedUrl = new URL(trimmed, 'http://localhost');
+      return {
+        code: (parsedUrl.searchParams.get('code') || '').toUpperCase().replace(/[^A-Z0-9]/g, ''),
+        pairSecret: parsedUrl.searchParams.get('k') || undefined,
+        mode: parsedUrl.searchParams.get('mode') || undefined,
+      };
+    } catch {
+      // fall through
+    }
+  }
+  return {
+    code: trimmed.toUpperCase().replace(/[^A-Z0-9]/g, ''),
+  };
+}
+
 function SonicPodPhoneDisplayInner() {
   const searchParams = useSearchParams();
   const urlCode = (searchParams.get('code') || '').trim().toUpperCase();
+  const urlSecret = (searchParams.get('k') || '').trim();
+  const urlMode = (searchParams.get('mode') || '').trim().toLowerCase();
 
   const [codeInput, setCodeInput] = useState(urlCode);
   const [activeCode, setActiveCode] = useState(urlCode);
+  const [activeSecret, setActiveSecret] = useState(urlSecret);
+  const [activeMode, setActiveMode] = useState(urlMode);
   const [snapshot, setSnapshot] = useState<PublicPairingSnapshot | null>(null);
-  const [connectionState, setConnectionState] = useState<
-    'idle' | 'connecting' | 'live_sse' | 'polling' | 'disconnected' | 'error'
-  >(urlCode ? 'connecting' : 'idle');
+  const [connectionState, setConnectionState] = useState<ConnectionState>(
+    urlCode ? 'connecting' : 'idle'
+  );
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const eventSourceRef = useRef<EventSource | null>(null);
   const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const firestoreUnsubRef = useRef<(() => void) | null>(null);
+  const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const activeLyricRef = useRef<HTMLParagraphElement | null>(null);
 
-  // Smooth local progress interpolation between SSE updates
   useEffect(() => {
     const id = setInterval(() => {
       setNowMs(Date.now());
-    }, 350);
+    }, 300);
     return () => clearInterval(id);
   }, []);
 
@@ -66,70 +112,178 @@ function SonicPodPhoneDisplayInner() {
       clearInterval(pollTimerRef.current);
       pollTimerRef.current = null;
     }
+    if (firestoreUnsubRef.current) {
+      firestoreUnsubRef.current();
+      firestoreUnsubRef.current = null;
+    }
+    if (reconnectTimerRef.current) {
+      clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+    }
   }, []);
 
-  const startPollingFallback = useCallback(
-    (pairCode: string) => {
+  const startPolling = useCallback(
+    (pairCode: string, pairSecret: string) => {
       if (pollTimerRef.current) clearInterval(pollTimerRef.current);
       setConnectionState('polling');
 
       const pollOnce = async () => {
         try {
-          const res = await fetch(
-            `/api/sonicpod/display?code=${encodeURIComponent(pairCode)}`,
-            { cache: 'no-store' }
-          );
+          const qs = new URLSearchParams({ code: pairCode });
+          if (pairSecret) qs.set('k', pairSecret);
+          const res = await fetch(`/api/sonicpod/display?${qs.toString()}`, {
+            cache: 'no-store',
+          });
           const data = (await res.json()) as {
             success?: boolean;
+            errorCode?: string;
             session?: PublicPairingSnapshot;
             error?: string;
           };
-          if (!res.ok || !data.success || !data.session) {
-            setErrorMsg(data.error || 'Pairing session expired.');
-            setConnectionState('error');
+
+          if (res.status === 404 || data.errorCode === 'SESSION_EXPIRED') {
+            setErrorMsg(
+              data.error ||
+                'This pairing session has expired or was opened on a cloud serverless instance without Redis/Cloud Relay. Generate a fresh pairing QR code on your laptop.'
+            );
+            setConnectionState('expired');
             if (pollTimerRef.current) clearInterval(pollTimerRef.current);
             return;
           }
+
+          if (res.status === 403 || data.errorCode === 'UNAUTHORIZED_SESSION') {
+            setErrorMsg(
+              data.error ||
+                'Invalid or missing security key. Please scan the QR code or use the full Copy Link from SonicPod.'
+            );
+            setConnectionState('unauthorized');
+            if (pollTimerRef.current) clearInterval(pollTimerRef.current);
+            return;
+          }
+
+          if (!res.ok || !data.success || !data.session) {
+            setConnectionState('reconnecting');
+            return;
+          }
+
+          setErrorMsg(null);
           setSnapshot(data.session);
           if (data.session.disconnected) {
             setConnectionState('disconnected');
             if (pollTimerRef.current) clearInterval(pollTimerRef.current);
+          } else {
+            setConnectionState('polling');
           }
         } catch {
-          // transient network hiccup; keep polling cleanly
+          setConnectionState('reconnecting');
         }
       };
 
       pollOnce();
-      pollTimerRef.current = setInterval(pollOnce, 2000);
+      pollTimerRef.current = setInterval(pollOnce, 1400);
     },
     []
   );
 
   const connectToSession = useCallback(
-    (targetCode: string) => {
-      const normalized = targetCode.toUpperCase().replace(/[^A-Z0-9]/g, '').trim();
+    (rawCode: string, rawSecret = activeSecret, rawMode = activeMode) => {
+      const parsed = parseManualPairInput(rawCode);
+      const code = parsed.code;
+      const secret = parsed.pairSecret || rawSecret;
+      const mode = parsed.mode || rawMode || 'lan';
+
       cleanupStreams();
-      if (!normalized) {
-        setErrorMsg('Enter the 6-character pairing code shown in SonicPod.');
+
+      if (!code) {
+        setErrorMsg('Enter the pairing code or paste the full pairing link from SonicPod.');
+        setConnectionState('error');
         return;
       }
 
-      setActiveCode(normalized);
+      if (!secret) {
+        setErrorMsg(
+          'Security key (`k`) is missing. Please scan the QR code or paste the full Copy Link URL from SonicPod rather than typing the 6-character code alone.'
+        );
+        setConnectionState('unauthorized');
+        return;
+      }
+
+      setActiveCode(code);
+      setActiveSecret(secret);
+      setActiveMode(mode);
+      setCodeInput(code);
       setConnectionState('connecting');
       setErrorMsg(null);
 
+      // Cloud Relay Mode (Vercel / cross-network via Firebase Firestore real-time onSnapshot)
+      if (mode === 'cloud') {
+        const unsub = subscribeSonicPodCloudRelay({
+          code,
+          pairSecret: secret,
+          onSnapshotData: (docData) => {
+            if (!docData) {
+              setErrorMsg(
+                'Waiting for host session or session expired. Ensure the laptop host opened Pairing in Cloud Relay mode and Firestore rules allow `sonicpod_sessions`.'
+              );
+              setConnectionState('reconnecting');
+              return;
+            }
+            if (docData.expiresAt <= Date.now()) {
+              setErrorMsg('This pairing session has expired (4-hour limit). Generate a new QR code in SonicPod.');
+              setConnectionState('expired');
+              return;
+            }
+
+            setSnapshot({
+              code: docData.code,
+              createdAt: docData.createdAt,
+              expiresAt: docData.expiresAt,
+              updatedAt: docData.updatedAt,
+              displayConnected: docData.displayConnected,
+              connectedClients: docData.connectedClients,
+              disconnected: docData.disconnected,
+              state: docData.state,
+            });
+
+            if (docData.disconnected) {
+              setConnectionState('disconnected');
+            } else {
+              setErrorMsg(null);
+              setConnectionState('live_firestore');
+              if (!docData.displayConnected) {
+                acknowledgePhoneDisplayInFirestore({ code, pairSecret: secret }).catch(() => {});
+              }
+            }
+          },
+          onError: ({ message }) => {
+            setErrorMsg(message);
+            setConnectionState('error');
+          },
+        });
+
+        if (unsub) {
+          firestoreUnsubRef.current = unsub;
+        }
+        return;
+      }
+
+      // Redis Serverless Polling Mode (Upstash REST on Vercel)
+      if (mode === 'redis') {
+        startPolling(code, secret);
+        return;
+      }
+
+      // Local LAN Mode (SSE with polling fallback on same Wi-Fi Next.js server)
       if (typeof EventSource !== 'undefined') {
-        const es = new EventSource(
-          `/api/sonicpod/display?code=${encodeURIComponent(normalized)}&stream=1`
-        );
+        const qs = new URLSearchParams({ code, k: secret, stream: '1' });
+        const es = new EventSource(`/api/sonicpod/display?${qs.toString()}`);
         eventSourceRef.current = es;
 
         es.addEventListener('state', (ev) => {
           try {
-            const parsed = JSON.parse((ev as MessageEvent<string>).data) as PublicPairingSnapshot;
-            setSnapshot(parsed);
-            if (parsed.disconnected) {
+            const payload = JSON.parse((ev as MessageEvent<string>).data) as PublicPairingSnapshot;
+            setSnapshot(payload);
+            if (payload.disconnected) {
               setConnectionState('disconnected');
               es.close();
             } else {
@@ -137,7 +291,7 @@ function SonicPodPhoneDisplayInner() {
               setErrorMsg(null);
             }
           } catch {
-            // ignore malformed event
+            // ignore parse hiccup
           }
         });
 
@@ -146,30 +300,40 @@ function SonicPodPhoneDisplayInner() {
           if (eventSourceRef.current === es) {
             eventSourceRef.current = null;
           }
-          startPollingFallback(normalized);
+          startPolling(code, secret);
         };
       } else {
-        startPollingFallback(normalized);
+        startPolling(code, secret);
       }
     },
-    [cleanupStreams, startPollingFallback]
+    [activeMode, activeSecret, cleanupStreams, startPolling]
   );
 
   useEffect(() => {
     if (urlCode) {
-      connectToSession(urlCode);
+      connectToSession(urlCode, urlSecret, urlMode);
     }
     return () => {
       cleanupStreams();
     };
-  }, [urlCode, connectToSession, cleanupStreams]);
+    // Run on initial query load cleanly
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [urlCode, urlSecret, urlMode]);
 
   const handleDisconnect = async () => {
     cleanupStreams();
-    if (activeCode) {
-      await fetch(`/api/sonicpod/pair?code=${encodeURIComponent(activeCode)}`, {
-        method: 'DELETE',
-      }).catch(() => {});
+    if (activeCode && activeSecret) {
+      if (activeMode === 'cloud') {
+        await acknowledgePhoneDisplayInFirestore({
+          code: activeCode,
+          pairSecret: activeSecret,
+          disconnected: true,
+        });
+      }
+      await fetch(
+        `/api/sonicpod/pair?code=${encodeURIComponent(activeCode)}&k=${encodeURIComponent(activeSecret)}`,
+        { method: 'DELETE' }
+      ).catch(() => {});
     }
     setConnectionState('disconnected');
   };
@@ -200,10 +364,21 @@ function SonicPodPhoneDisplayInner() {
     return matchIdx;
   }, [lyrics, estimatedTimeSec]);
 
+  useEffect(() => {
+    if (activeLyricIdx >= 0 && activeLyricRef.current) {
+      activeLyricRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }, [activeLyricIdx]);
+
+  const isLive =
+    connectionState === 'live_sse' ||
+    connectionState === 'live_firestore' ||
+    connectionState === 'polling';
+
   return (
     <div className="min-h-screen bg-gradient-to-b from-charcoal-950 via-[#150f1d] to-charcoal-950 text-white px-4 py-6 sm:py-10">
       <div className="max-w-lg mx-auto space-y-5">
-        {/* Top Phone Bar */}
+        {/* Top Phone Header */}
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <div className="w-9 h-9 rounded-2xl bg-champagne-400/20 border border-champagne-400/30 flex items-center justify-center">
@@ -212,87 +387,114 @@ function SonicPodPhoneDisplayInner() {
             <div>
               <h1 className="text-sm font-black tracking-tight">SonicPod Phone Display</h1>
               <p className="text-[11px] text-lavender-300/80">
-                SonicForge AI Companion Screen
+                {activeMode === 'cloud'
+                  ? 'Cloud Relay Sync (Firestore)'
+                  : activeMode === 'redis'
+                    ? 'Cloud Relay Sync (Redis)'
+                    : 'Local Wi-Fi Direct Sync'}
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-2">
-            {connectionState === 'live_sse' || connectionState === 'polling' ? (
+            {isLive ? (
               <span className="inline-flex items-center gap-1.5 text-[11px] font-bold px-2.5 py-1 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
                 <Wifi className="w-3 h-3" />
-                <span>{connectionState === 'live_sse' ? 'Live Connected' : 'Synced (Poll)'}</span>
+                <span>
+                  {connectionState === 'live_firestore'
+                    ? 'Cloud Live'
+                    : connectionState === 'live_sse'
+                      ? 'LAN Live'
+                      : 'Synced'}
+                </span>
               </span>
-            ) : connectionState === 'connecting' ? (
+            ) : connectionState === 'connecting' || connectionState === 'reconnecting' ? (
               <span className="inline-flex items-center gap-1.5 text-[11px] font-bold px-2.5 py-1 rounded-full bg-amber-500/20 text-amber-200 border border-amber-500/30">
                 <Loader2 className="w-3 h-3 animate-spin" />
-                <span>Connecting...</span>
+                <span>{connectionState === 'reconnecting' ? 'Reconnecting...' : 'Connecting...'}</span>
               </span>
             ) : (
               <span className="inline-flex items-center gap-1.5 text-[11px] font-bold px-2.5 py-1 rounded-full bg-white/10 text-slate-300 border border-white/10">
                 <WifiOff className="w-3 h-3" />
-                <span>Disconnected</span>
+                <span>
+                  {connectionState === 'expired'
+                    ? 'Expired'
+                    : connectionState === 'unauthorized'
+                      ? 'Key Needed'
+                      : 'Disconnected'}
+                </span>
               </span>
             )}
           </div>
         </div>
 
-        {/* Manual Code Pair Card */}
+        {/* Session & Actions Card */}
         <div className="rounded-3xl bg-white/5 border border-white/10 p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-[11px] font-bold uppercase tracking-wider text-lavender-300/80">
               Pairing Session {activeCode ? `#${activeCode}` : ''}
             </span>
-            {activeCode && (connectionState === 'live_sse' || connectionState === 'polling') && (
-              <button
-                type="button"
-                onClick={handleDisconnect}
-                className="text-[11px] font-bold px-2.5 py-1 rounded-xl bg-rose-500/20 text-rose-300 border border-rose-500/30 hover:bg-rose-500/30 inline-flex items-center gap-1"
-              >
-                <Unplug className="w-3 h-3" />
-                <span>Disconnect</span>
-              </button>
-            )}
+            <div className="flex items-center gap-2">
+              {activeCode && activeSecret && (
+                <button
+                  type="button"
+                  onClick={() => connectToSession(activeCode, activeSecret, activeMode)}
+                  className="text-[11px] font-bold px-2.5 py-1 rounded-xl bg-white/10 text-lavender-200 hover:bg-white/15 inline-flex items-center gap-1"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  <span>Reconnect</span>
+                </button>
+              )}
+              {activeCode && isLive && (
+                <button
+                  type="button"
+                  onClick={handleDisconnect}
+                  className="text-[11px] font-bold px-2.5 py-1 rounded-xl bg-rose-500/20 text-rose-300 border border-rose-500/30 hover:bg-rose-500/30 inline-flex items-center gap-1"
+                >
+                  <Unplug className="w-3 h-3" />
+                  <span>Disconnect</span>
+                </button>
+              )}
+            </div>
           </div>
 
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              connectToSession(codeInput);
+              connectToSession(codeInput, activeSecret, activeMode);
             }}
             className="flex gap-2"
           >
             <input
               type="text"
               value={codeInput}
-              onChange={(e) => setCodeInput(e.target.value.toUpperCase())}
-              placeholder="Enter 6-char code (e.g. X7K9M2)"
-              maxLength={8}
-              className="flex-1 px-3.5 py-2.5 rounded-2xl bg-charcoal-950/80 border border-white/15 text-sm font-mono tracking-widest text-white placeholder:text-slate-500 focus:outline-none focus:border-champagne-400"
+              onChange={(e) => setCodeInput(e.target.value)}
+              placeholder="Paste pairing link or enter code"
+              className="flex-1 px-3.5 py-2.5 rounded-2xl bg-charcoal-950/80 border border-white/15 text-xs font-mono text-white placeholder:text-slate-500 focus:outline-none focus:border-champagne-400"
             />
             <button
               type="submit"
               className="px-4 py-2.5 rounded-2xl bg-champagne-500 hover:bg-champagne-400 text-charcoal-950 text-xs font-extrabold transition-colors"
             >
-              Pair
+              Connect
             </button>
           </form>
 
           {errorMsg && (
-            <div className="p-2.5 rounded-xl bg-rose-500/15 border border-rose-500/30 text-[11px] text-rose-200 flex items-center gap-2">
-              <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+            <div className="p-3 rounded-2xl bg-rose-500/15 border border-rose-500/30 text-[11px] text-rose-200 flex items-start gap-2 leading-relaxed">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
               <span>{errorMsg}</span>
             </div>
           )}
 
           {connectionState === 'disconnected' && !errorMsg && (
             <p className="text-[11px] text-slate-300">
-              Display session ended. Generate a new pairing code in SonicPod on your laptop to reconnect.
+              Pairing session disconnected. Start a fresh pairing session in SonicPod on your laptop to reconnect.
             </p>
           )}
         </div>
 
-        {/* Now Playing Phone View */}
+        {/* Now Playing Phone Card */}
         {snapshot && !snapshot.disconnected && (
           <>
             <div className="rounded-3xl bg-white/5 border border-white/10 p-5 space-y-4 shadow-2xl">
@@ -316,7 +518,7 @@ function SonicPodPhoneDisplayInner() {
                       <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-champagne-300">
                         <Radio className="w-3 h-3" />
                         <span>
-                          {playback?.isPlaying ? 'Playing on SonicPod' : 'Loaded in SonicPod'}
+                          {playback?.isPlaying ? 'Now Playing on SonicForge' : 'Paused in SonicForge'}
                         </span>
                       </div>
                       <h2 className="text-lg font-black leading-tight truncate">{track.title}</h2>
@@ -385,10 +587,10 @@ function SonicPodPhoneDisplayInner() {
               ) : (
                 <div className="py-6 text-center space-y-2">
                   <Music2 className="w-8 h-8 text-champagne-400 mx-auto" />
-                  <p className="text-sm font-bold">Paired &amp; Ready</p>
+                  <p className="text-sm font-bold">Paired &amp; Listening for Playback</p>
                   <p className="text-xs text-slate-300 max-w-xs mx-auto">
                     {state?.assistantMessage ||
-                      'Trigger playback on your laptop SonicPod console to display live track metadata and lyrics here.'}
+                      'Play any track in SonicPod, Companion, or AI Music Studio on your laptop — this screen will update automatically.'}
                   </p>
                 </div>
               )}
@@ -404,7 +606,7 @@ function SonicPodPhoneDisplayInner() {
                   <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-white/10 text-lavender-200 inline-flex items-center gap-1">
                     <CheckCircle2 className="w-3 h-3 text-emerald-400" />
                     <span>
-                      {lyrics.synchronized ? 'Synced LRC' : 'Unsynced Reference'} ({lyrics.source})
+                      {lyrics.synchronized ? 'Live Synced' : 'Reference Text'} ({lyrics.source})
                     </span>
                   </span>
                 )}
@@ -423,6 +625,7 @@ function SonicPodPhoneDisplayInner() {
                         return (
                           <p
                             key={`${idx}-${line.text.slice(0, 12)}`}
+                            ref={isActive ? activeLyricRef : null}
                             className={`text-sm leading-relaxed transition-colors rounded-lg px-2 py-1 ${
                               isActive
                                 ? 'bg-champagne-400/20 text-champagne-200 font-bold border border-champagne-400/30'
@@ -436,9 +639,14 @@ function SonicPodPhoneDisplayInner() {
                     </div>
                   ) : null}
                 </>
+              ) : track ? (
+                <div className="flex items-center gap-2 text-xs text-slate-300">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-champagne-400" />
+                  <span>Checking verified lyrics catalog for &ldquo;{track.title}&rdquo;...</span>
+                </div>
               ) : (
                 <p className="text-xs text-slate-400">
-                  Play a song on SonicPod to fetch verified LRCLIB reference lyrics automatically.
+                  Start playing a song on SonicForge AI to view verified lyrics and live playback progress.
                 </p>
               )}
             </div>
@@ -447,7 +655,9 @@ function SonicPodPhoneDisplayInner() {
 
         <div className="text-center text-[11px] text-slate-400 space-y-1 pt-2">
           <p>
-            Host &amp; Phone must stay on the same Wi-Fi (when running locally) or access the same HTTPS deployment URL.
+            {activeMode === 'lan'
+              ? 'Local Wi-Fi Mode: Keep phone and laptop on the same private Wi-Fi network.'
+              : 'Cloud Relay Mode: Works across networks on your deployed HTTPS site.'}
           </p>
           <Link href="/sonicpod" className="text-champagne-300 hover:underline font-semibold">
             Return to SonicPod Host Console

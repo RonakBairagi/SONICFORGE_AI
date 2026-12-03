@@ -20,6 +20,7 @@ const {
   updatePairingState,
   disconnectPairingSession,
   detectLocalLanCandidates,
+  verifySessionAccess,
 } = importProjectTs('src/lib/sonicpod/pairing-store.ts');
 const {
   summarizeMediaDevices,
@@ -98,9 +99,13 @@ describe('Voice STT Adapter, Lyrics Verification & SonicPod Pairing', () => {
     assert.equal(fullTrackResult.synchronized, true);
   });
 
-  it('manages Phone Companion pairing lifecycle, host token checks, and disconnect state', () => {
+  it('manages Phone Companion pairing lifecycle, pairSecret access control, and dynamic port LAN detection', () => {
     const session = createPairingSession({ outputDeviceLabel: 'MZ WS-857 USB Speaker' });
     assert.equal(session.code.length, 6);
+    assert.ok(session.pairSecret.length >= 10);
+    assert.equal(verifySessionAccess(session, 'wrong-secret', null), false);
+    assert.equal(verifySessionAccess(session, session.pairSecret, null), true);
+    assert.equal(verifySessionAccess(session, null, session.hostToken), true);
     assert.equal(getPairingSession(session.code)?.displayConnected, false);
 
     let notifiedCount = 0;
@@ -135,9 +140,10 @@ describe('Voice STT Adapter, Lyrics Verification & SonicPod Pairing', () => {
     assert.equal(afterClose.ok, false);
     assert.equal(afterClose.status, 410);
 
-    const lan = detectLocalLanCandidates('localhost:3000');
-    assert.equal(lan.port, '3000');
-    assert.ok(Array.isArray(lan.lanAddresses));
+    const lan3002 = detectLocalLanCandidates('localhost:3002');
+    assert.equal(lan3002.port, '3002');
+    assert.equal(lan3002.isLocalEnvironment, true);
+    assert.ok(Array.isArray(lan3002.lanAddresses));
   });
 
   it('prioritizes WS-858 Bluetooth mic and MZ WS-857 speaker output and debounces media-key PTT', () => {

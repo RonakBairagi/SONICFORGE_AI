@@ -40,22 +40,24 @@ import {
   type AudioDeviceSummary,
 } from '@/lib/sonicpod/device-utils';
 import type { LyricsLookupResult } from '@/lib/companion/lyrics-lookup';
+import {
+  acknowledgePhoneDisplayInFirestore,
+  publishSonicPodToCloudRelay,
+  subscribeSonicPodCloudRelay,
+} from '@/lib/sonicpod/cloud-relay';
+import {
+  broadcastSonicPodPatch,
+  fetchLyricsForTrack,
+  getStoredHostPairing,
+  setStoredHostPairing,
+  type ActiveHostPairing,
+} from '@/lib/sonicpod/host-broadcaster';
+import type { SonicPodDisplayState } from '@/lib/sonicpod/pairing-store';
 import { formatTime } from '@/lib/utils';
 
 type AudioWithSinkId = HTMLAudioElement & {
   setSinkId?: (sinkId: string) => Promise<void>;
 };
-
-interface PairingBundle {
-  code: string;
-  hostToken: string;
-  displayUrl: string;
-  alternateUrls: string[];
-  lanAddresses: string[];
-  qrSvg: string;
-  displayConnected: boolean;
-  connectedClients: number;
-}
 
 const SAMPLE_VOICE_COMMANDS = [
   'Recommend Bengali songs by Arijit Singh.',
@@ -133,9 +135,11 @@ export default function SonicPodPage() {
   const [activeLyrics, setActiveLyrics] = useState<LyricsLookupResult | null>(null);
 
   // Phone Companion Display Pairing State
-  const [pairing, setPairing] = useState<PairingBundle | null>(null);
+  const [pairing, setPairing] = useState<ActiveHostPairing | null>(null);
+  const [pairModePref, setPairModePref] = useState<'auto' | 'local_lan' | 'cloud'>('auto');
+  const [pairingRelayError, setPairingRelayError] = useState<string | null>(null);
   const [isCreatingPair, setIsCreatingPair] = useState(false);
-  const pairingRef = useRef<PairingBundle | null>(null);
+  const pairingRef = useRef<ActiveHostPairing | null>(null);
   pairingRef.current = pairing;
   const lastSyncPushRef = useRef(0);
   const inFlightCommandRef = useRef(false);
@@ -145,24 +149,32 @@ export default function SonicPodPage() {
   const selectedInputLabel =
     inputDevices.find((d) => d.deviceId === selectedMicId)?.label || 'System Default Microphone';
 
-  // Sync state snapshot cleanly to any paired Phone Display
+  // Restore active pairing across refreshes
+  useEffect(() => {
+    const saved = getStoredHostPairing();
+    if (saved) {
+      setPairing(saved);
+      pairingRef.current = saved;
+    }
+  }, []);
+
+  // Sync state snapshot cleanly to any paired Phone Display (LAN, Redis, or Cloud Firestore)
   const pushDisplayUpdate = useCallback(
-    async (patch: Record<string, unknown>) => {
+    async (patch: Partial<SonicPodDisplayState>) => {
       const activePair = pairingRef.current;
       if (!activePair) return;
-      try {
-        await fetch('/api/sonicpod/display', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            code: activePair.code,
-            hostToken: activePair.hostToken,
-            patch,
-          }),
-        });
-      } catch {
-        // Non-blocking sync
+      const res = await broadcastSonicPodPatch(activePair, patch);
+      if (res.sessionGone) {
+        setStoredHostPairing(null);
+        setPairing(null);
+        return;
       }
+      if (res.cloudError) {
+        setPairingRelayError(res.cloudError);
+      } else if (res.ok) {
+        setPairingRelayError(null);
+      }
+      setPairing(res.nextPairing);
     },
     []
   );
@@ -399,7 +411,8 @@ export default function SonicPodPage() {
       if (selectedOutputId) {
         await applyOutputSinkToElement(audioEl, selectedOutputId);
       }
-      if (activeTrack?.id !== track.id) {
+      const isNewTrack = activeTrack?.id !== track.id;
+      if (isNewTrack) {
         audioEl.src = track.previewUrl;
         setActiveTrack(track);
         setActiveLyrics(null);
@@ -408,29 +421,9 @@ export default function SonicPodPage() {
       await audioEl.play();
       setIsTrackPlaying(true);
 
-      // Fetch legitimate LRCLIB lyrics non-blockingly for Phone Display & Host view
-      let fetchedLyrics: LyricsLookupResult | null = activeTrack?.id === track.id ? activeLyrics : null;
-      if (!fetchedLyrics) {
-        const lyricsRes = await fetch('/api/companion/lyrics', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            title: track.title,
-            artist: track.artist,
-            album: track.album,
-            isPreview: true,
-          }),
-        }).catch(() => null);
-        if (lyricsRes?.ok) {
-          const ld = (await lyricsRes.json()) as LyricsLookupResult & { success?: boolean };
-          if (ld.success) {
-            fetchedLyrics = ld;
-            setActiveLyrics(ld);
-          }
-        }
-      }
-
-      pushDisplayUpdate({
+      // Immediately notify paired phone display with track & playback status (never blocked by lyrics fetch)
+      const existingLyrics = !isNewTrack ? activeLyrics : null;
+      await pushDisplayUpdate({
         status: 'playing',
         outputDeviceLabel: selectedOutputLabel,
         track: {
@@ -448,8 +441,23 @@ export default function SonicPodPage() {
           durationSec: audioEl.duration || 30,
           updatedAt: Date.now(),
         },
-        lyrics: fetchedLyrics,
+        lyrics: existingLyrics,
       });
+
+      // Resolve verified LRCLIB lyrics asynchronously and push as soon as ready
+      if (!existingLyrics) {
+        fetchLyricsForTrack({
+          title: track.title,
+          artist: track.artist,
+          album: track.album,
+          isPreview: true,
+        }).then((fetchedLyrics) => {
+          setActiveLyrics(fetchedLyrics);
+          pushDisplayUpdate({
+            lyrics: fetchedLyrics,
+          });
+        });
+      }
     } catch (playErr) {
       const msg = playErr instanceof Error ? playErr.message : 'Unable to play preview audio.';
       error('Playback Error', msg);
@@ -539,19 +547,57 @@ export default function SonicPodPage() {
   };
   handleSendCommandRef.current = handleSendCommand;
 
-  // Poll phone pairing status every 3s while active
+  // Watch phone connection state cleanly via Cloud Firestore or Server polling
   useEffect(() => {
     if (!pairing) return;
+
+    if (pairing.mode === 'cloud_firestore') {
+      const unsub = subscribeSonicPodCloudRelay({
+        code: pairing.code,
+        pairSecret: pairing.pairSecret,
+        onSnapshotData: (docData) => {
+          if (!docData) return;
+          if (docData.disconnected) {
+            setStoredHostPairing(null);
+            setPairing(null);
+            return;
+          }
+          setPairing((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  displayConnected: Boolean(docData.displayConnected),
+                  connectedClients: docData.connectedClients || (docData.displayConnected ? 1 : 0),
+                }
+              : null
+          );
+        },
+        onError: ({ message }) => {
+          setPairingRelayError(message);
+        },
+      });
+      return () => {
+        unsub?.();
+      };
+    }
+
     const id = setInterval(async () => {
       try {
-        const res = await fetch(`/api/sonicpod/pair?code=${encodeURIComponent(pairing.code)}`, {
-          cache: 'no-store',
-        });
+        const res = await fetch(
+          `/api/sonicpod/pair?code=${encodeURIComponent(pairing.code)}&k=${encodeURIComponent(pairing.pairSecret)}`,
+          { cache: 'no-store' }
+        );
+        if (res.status === 404) {
+          setStoredHostPairing(null);
+          setPairing(null);
+          return;
+        }
         if (!res.ok) return;
         const data = (await res.json()) as {
           session?: { displayConnected?: boolean; connectedClients?: number; disconnected?: boolean };
         };
         if (data.session?.disconnected) {
+          setStoredHostPairing(null);
           setPairing(null);
           return;
         }
@@ -567,55 +613,99 @@ export default function SonicPodPage() {
           );
         }
       } catch {
-        // ignore
+        // ignore transient network glitches
       }
-    }, 3000);
+    }, 2500);
     return () => clearInterval(id);
-  }, [pairing]);
+  }, [pairing?.code, pairing?.pairSecret, pairing?.mode]);
 
   const handleStartPhonePairing = async () => {
     setIsCreatingPair(true);
+    setPairingRelayError(null);
     try {
+      const clientPort =
+        typeof window !== 'undefined'
+          ? window.location.port || (window.location.protocol === 'https:' ? '443' : '80')
+          : undefined;
+
       const res = await fetch('/api/sonicpod/pair', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           outputDeviceLabel: selectedOutputLabel,
           inputDeviceLabel: selectedInputLabel,
+          clientPort,
+          mode: pairModePref,
         }),
       });
       const data = (await res.json()) as {
         success?: boolean;
         hostToken?: string;
-        pairing?: Omit<PairingBundle, 'hostToken'>;
+        pairSecret?: string;
+        pairing?: Omit<ActiveHostPairing, 'hostToken' | 'pairSecret' | 'lastState'> & {
+          state: SonicPodDisplayState;
+        };
         error?: string;
       };
-      if (!res.ok || !data.success || !data.pairing || !data.hostToken) {
+      if (!res.ok || !data.success || !data.pairing || !data.hostToken || !data.pairSecret) {
         throw new Error(data.error || 'Could not start phone pairing.');
       }
-      const nextPairing: PairingBundle = {
+
+      const initialState: SonicPodDisplayState = activeTrack
+        ? {
+            status: isTrackPlaying ? 'playing' : 'paused',
+            outputDeviceLabel: selectedOutputLabel,
+            inputDeviceLabel: selectedInputLabel,
+            track: {
+              title: activeTrack.title,
+              artist: activeTrack.artist,
+              album: activeTrack.album,
+              languageTag: activeTrack.languageTag,
+              artworkUrl: activeTrack.artworkUrl,
+              authorizedUrl: activeTrack.authorizedUrl,
+              isPreview: true,
+            },
+            playback: {
+              isPlaying: isTrackPlaying,
+              currentTimeSec: podAudioRef.current?.currentTime || 0,
+              durationSec: podAudioRef.current?.duration || 30,
+              updatedAt: Date.now(),
+            },
+            lyrics: activeLyrics,
+          }
+        : data.pairing.state;
+
+      const nextPairing: ActiveHostPairing = {
         ...data.pairing,
         hostToken: data.hostToken,
+        pairSecret: data.pairSecret,
+        lastState: initialState,
       };
+
+      if (nextPairing.mode === 'cloud_firestore') {
+        const pub = await publishSonicPodToCloudRelay({
+          code: nextPairing.code,
+          pairSecret: nextPairing.pairSecret,
+          hostToken: nextPairing.hostToken,
+          createdAt: nextPairing.createdAt,
+          expiresAt: nextPairing.expiresAt,
+          state: initialState,
+        });
+        if (!pub.ok) {
+          setPairingRelayError(pub.error || 'Cloud relay initialization failed.');
+        }
+      } else if (activeTrack) {
+        await broadcastSonicPodPatch(nextPairing, initialState);
+      }
+
       setPairing(nextPairing);
       pairingRef.current = nextPairing;
-      success('Phone Pairing Ready', `Enter code ${nextPairing.code} or scan the QR code on your phone.`);
+      setStoredHostPairing(nextPairing);
 
-      if (activeTrack) {
-        pushDisplayUpdate({
-          status: isTrackPlaying ? 'playing' : 'paused',
-          outputDeviceLabel: selectedOutputLabel,
-          track: {
-            title: activeTrack.title,
-            artist: activeTrack.artist,
-            album: activeTrack.album,
-            languageTag: activeTrack.languageTag,
-            artworkUrl: activeTrack.artworkUrl,
-            authorizedUrl: activeTrack.authorizedUrl,
-            isPreview: true,
-          },
-          lyrics: activeLyrics,
-        });
+      if (nextPairing.lanUnavailableReason) {
+        setPairingRelayError(nextPairing.lanUnavailableReason);
+      } else {
+        success('Phone Pairing Ready', `Scan the QR code or open the link on your phone.`);
       }
     } catch (err) {
       error('Pairing Error', err instanceof Error ? err.message : 'Unable to start pairing.');
@@ -626,11 +716,20 @@ export default function SonicPodPage() {
 
   const handleDisconnectPairing = async () => {
     if (!pairing) return;
+    if (pairing.mode === 'cloud_firestore') {
+      await acknowledgePhoneDisplayInFirestore({
+        code: pairing.code,
+        pairSecret: pairing.pairSecret,
+        disconnected: true,
+      }).catch(() => {});
+    }
     await fetch(
       `/api/sonicpod/pair?code=${encodeURIComponent(pairing.code)}&token=${encodeURIComponent(pairing.hostToken)}`,
       { method: 'DELETE' }
     ).catch(() => {});
+    setStoredHostPairing(null);
     setPairing(null);
+    setPairingRelayError(null);
     info('Phone Disconnected', 'Companion display pairing session ended.');
   };
 
@@ -837,8 +936,27 @@ export default function SonicPodPage() {
             {!pairing ? (
               <div className="space-y-3">
                 <p className="text-xs text-muted leading-relaxed">
-                  Turn your smartphone into SonicPod&apos;s secondary screen showing song metadata, playback progress, and verified LRCLIB reference lyrics in real time.
+                  Turn your smartphone into SonicPod&apos;s secondary screen showing live track title, play/pause progress, and verified lyrics from anywhere in SonicForge AI.
                 </p>
+
+                <div className="space-y-1">
+                  <label htmlFor="sonicpod-relay-mode" className="text-[11px] font-bold text-muted block">
+                    Connection Transport Mode
+                  </label>
+                  <select
+                    id="sonicpod-relay-mode"
+                    value={pairModePref}
+                    onChange={(e) =>
+                      setPairModePref(e.target.value as 'auto' | 'local_lan' | 'cloud')
+                    }
+                    className="w-full p-2 rounded-xl bg-white/80 dark:bg-charcoal-950/70 border border-plum-700/20 dark:border-white/10 text-xs text-charcoal-900 dark:text-white"
+                  >
+                    <option value="auto">Auto (Cloud Relay on Vercel / Direct Wi-Fi Locally)</option>
+                    <option value="local_lan">Local Wi-Fi (LAN Direct HTTP/SSE)</option>
+                    <option value="cloud">Cloud Relay (Vercel / Cross-Network Firestore/Redis)</option>
+                  </select>
+                </div>
+
                 <button
                   type="button"
                   disabled={isCreatingPair}
@@ -868,47 +986,83 @@ export default function SonicPodPage() {
                     />
                   )}
                   <div className="min-w-0 space-y-1.5">
-                    <span
-                      className={`inline-block text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                        pairing.displayConnected
-                          ? 'bg-emerald-500/20 text-emerald-600 dark:text-emerald-300'
-                          : 'bg-amber-500/20 text-amber-700 dark:text-amber-300'
-                      }`}
-                    >
-                      {pairing.displayConnected ? '● Phone Connected' : '○ Scan QR or Open Link'}
-                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span
+                        className={`inline-block text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                          pairing.displayConnected
+                            ? 'bg-emerald-500/20 text-emerald-600 dark:text-emerald-300'
+                            : 'bg-amber-500/20 text-amber-700 dark:text-amber-300'
+                        }`}
+                      >
+                        {pairing.displayConnected ? '● Phone Connected' : '○ Scan QR or Open Link'}
+                      </span>
+                      <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-cream-100 dark:bg-charcoal-800 text-muted">
+                        {pairing.mode === 'local_lan'
+                          ? `LAN :${pairing.port}`
+                          : pairing.mode === 'cloud_redis'
+                            ? 'Cloud Redis'
+                            : 'Cloud Firestore'}
+                      </span>
+                    </div>
                     <p className="text-xl font-black font-mono tracking-widest text-champagne-600 dark:text-champagne-300">
                       {pairing.code}
                     </p>
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          navigator.clipboard?.writeText(pairing.displayUrl);
-                          success('Link Copied', 'Open this URL on your phone browser.');
-                        }}
-                        className="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-cream-100 dark:bg-charcoal-800 inline-flex items-center gap-1"
-                      >
-                        <Copy className="w-3 h-3" />
-                        <span>Copy Link</span>
-                      </button>
-                      <Link
-                        href={`/sonicpod/display?code=${encodeURIComponent(pairing.code)}`}
-                        target="_blank"
-                        className="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-champagne-500/20 text-champagne-700 dark:text-champagne-300 inline-flex items-center gap-1"
-                      >
-                        <span>Test Tab</span>
-                        <ExternalLink className="w-3 h-3" />
-                      </Link>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {pairing.displayUrl && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              navigator.clipboard?.writeText(pairing.displayUrl);
+                              success('Link Copied', 'Open this full URL (including &k=...) on your phone browser.');
+                            }}
+                            className="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-cream-100 dark:bg-charcoal-800 inline-flex items-center gap-1"
+                          >
+                            <Copy className="w-3 h-3" />
+                            <span>Copy Link</span>
+                          </button>
+                          <Link
+                            href={`/sonicpod/display?code=${encodeURIComponent(pairing.code)}&k=${encodeURIComponent(pairing.pairSecret)}&mode=${
+                              pairing.mode === 'local_lan'
+                                ? 'lan'
+                                : pairing.mode === 'cloud_redis'
+                                  ? 'redis'
+                                  : 'cloud'
+                            }`}
+                            target="_blank"
+                            className="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-champagne-500/20 text-champagne-700 dark:text-champagne-300 inline-flex items-center gap-1"
+                          >
+                            <span>Test Tab</span>
+                            <ExternalLink className="w-3 h-3" />
+                          </Link>
+                        </>
+                      )}
                     </div>
                   </div>
                 </div>
 
-                <p className="text-[10px] font-mono text-muted break-all bg-cream-100/50 dark:bg-charcoal-950/60 p-2 rounded-xl border border-white/5">
-                  {pairing.displayUrl}
-                </p>
+                {pairing.displayUrl && (
+                  <p className="text-[10px] font-mono text-muted break-all bg-cream-100/50 dark:bg-charcoal-950/60 p-2 rounded-xl border border-white/5">
+                    {pairing.displayUrl}
+                  </p>
+                )}
+
+                {pairingRelayError && (
+                  <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-[10px] text-rose-600 dark:text-rose-300 leading-relaxed">
+                    <strong>Relay setup notice:</strong> {pairingRelayError}
+                  </div>
+                )}
+
                 <p className="text-[10px] text-muted leading-relaxed">
-                  Local Wi-Fi tip: Laptop and phone must be on the same Wi-Fi network, and Windows Firewall must allow Node/Next.js on port 3000 (Private network).
+                  {pairing.mode === 'local_lan' ? (
+                    <>
+                      <strong>Local Wi-Fi mode (Port {pairing.port}):</strong> Laptop and phone must share private Wi-Fi. If the phone cannot reach <code>{pairing.lanAddresses[0] || 'LAN IP'}</code>, allow Node.js on TCP port <strong>{pairing.port}</strong> in Windows Defender Firewall (Private networks only — do not disable firewall).
+                    </>
+                  ) : (
+                    <>
+                      <strong>Cloud Relay active:</strong> Works across Vercel serverless deployments and mobile networks using real-time Firestore sync (no local port or firewall setup needed).
+                    </>
+                  )}
                 </p>
               </div>
             )}

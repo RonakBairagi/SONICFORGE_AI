@@ -36,11 +36,24 @@
 2. In Chrome or Edge on Windows (`localhost` or `https://`), click **Refresh Audio Devices** in `/sonicpod` and choose **MZ WS-857** in **Speaker Output (`setSinkId`)**.
 3. SonicForge routes track previews and spoken replies to that speaker without changing Windows global sound settings. Browsers without `setSinkId()` fall back cleanly to the system default speaker.
 
-### C. Phone Companion Display Over Wi-Fi
-1. Ensure your laptop and smartphone are on the **same Wi-Fi network** (or both accessing your HTTPS Vercel deployment).
-2. On Windows running local Next.js (`npm run dev` or `npm run start`), ensure Windows Defender Firewall allows Node.js / port `3000` on Private networks.
-3. Click **Pair Phone Companion Display** on `/sonicpod`, then scan the QR code or open the `http://<LAN_IP>:3000/sonicpod/display?code=XXXXXX` link on your phone.
-4. Click **Disconnect** on either device when finished.
+### C. Phone Companion Display Over Local Wi-Fi vs Vercel Cloud
+
+1. **Local Wi-Fi (LAN Direct) Mode:**
+   - Start your local Next.js server (e.g. `npm run dev` on port `3000`, or `npm run start` on your configured `-p <PORT>`).
+   - Notice SonicPod automatically detects your laptop's reachable private IPv4 LAN address (e.g. `192.168.x.x:<PORT>`) and **never** uses `localhost` inside the phone QR link.
+   - Ensure laptop and phone share the same **Private Wi-Fi** network. If the phone times out connecting locally, add a narrowly scoped **Windows Defender Firewall Inbound Rule** allowing TCP traffic ONLY on your active server port (`3000` or active `-p` port) for the **Private** network profile (never disable Windows Firewall or open Public networks).
+2. **Deployed Vercel / Cross-Network (Cloud Relay) Mode:**
+   - Because Vercel Serverless Functions do not share in-memory RAM across invocations or sustain cross-instance WebSockets, Cloud Mode uses:
+     - **Firebase Firestore Real-time `onSnapshot`** (`sonicpod_sessions/{code}_{secret}` in SonicForge AI's existing `sonicforge-ai` project — make sure to publish the updated [firestore.rules](../firestore.rules) in Firebase Console or via `firebase deploy --only firestore:rules`), **or**
+     - **Optional Free Upstash Redis REST (`UPSTASH_REDIS_REST_URL` + `UPSTASH_REDIS_REST_TOKEN`)** set in Vercel Environment Variables.
+3. Click **Pair Phone Companion Display** on `/sonicpod`, scan the QR code (or copy the full URL including `&k=`), and play any track from SonicPod, Companion, or AI Studio.
+
+---
+
+## 2D. Sonic Mastering Suite (`/mastering`)
+
+- Client-side Web Audio API engineering toolkit (`buildMasteringChain` + `OfflineAudioContext` + 16-bit PCM WAV via `audioBufferToWav`) with zero external audio uploads or API keys.
+- Includes 5-band EQ, Dynamics Compressor + capped Makeup Gain (`+12 dB`), Conservative Stereo M/S Width (`50%–145%`, disabled on Mono), Convolver Reverb, Delay (`<= 40%` feedback), Trim & Fades, starting-point Presets, level-matched A/B toggle, live Peak/RMS dBFS meters (not claiming BS.1770 LUFS), and verified non-silent `.wav` export.
 
 ---
 

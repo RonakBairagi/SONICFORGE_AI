@@ -1,10 +1,11 @@
 import { NextResponse } from 'next/server';
 import {
-  getPairingSession,
+  getPairingSessionAsync,
   subscribeToPairing,
   toPublicPairingSnapshot,
-  touchDisplayPoll,
-  updatePairingState,
+  touchDisplayPollAsync,
+  updatePairingStateAsync,
+  verifySessionAccess,
   type SonicPodDisplayState,
 } from '@/lib/sonicpod/pairing-store';
 
@@ -13,23 +14,44 @@ export const dynamic = 'force-dynamic';
 export async function GET(req: Request) {
   const url = new URL(req.url);
   const code = (url.searchParams.get('code') || '').trim();
+  const pairSecret = (url.searchParams.get('k') || '').trim();
+  const hostToken = (url.searchParams.get('token') || '').trim();
   const wantsStream = url.searchParams.get('stream') === '1';
   const markConnected = url.searchParams.get('client') !== 'host';
 
   if (!code) {
     return NextResponse.json(
-      { success: false, error: 'Pairing code is required.' },
+      { success: false, errorCode: 'MISSING_CODE', error: 'Pairing code is required.' },
       { status: 400 }
     );
   }
 
-  const session = markConnected ? touchDisplayPoll(code) : getPairingSession(code);
-  if (!session) {
+  const initialSession = await getPairingSessionAsync(code);
+  if (!initialSession) {
     return NextResponse.json(
-      { success: false, error: 'Pairing code is invalid or expired. Generate a new code in SonicPod.' },
+      {
+        success: false,
+        errorCode: 'SESSION_EXPIRED',
+        error: 'Pairing session is invalid or expired. Generate a new pairing QR code in SonicPod.',
+      },
       { status: 404 }
     );
   }
+
+  if (!verifySessionAccess(initialSession, pairSecret, hostToken)) {
+    return NextResponse.json(
+      {
+        success: false,
+        errorCode: 'UNAUTHORIZED_SESSION',
+        error: 'Pairing security key (`k`) is missing or does not match this session.',
+      },
+      { status: 403 }
+    );
+  }
+
+  const session = markConnected
+    ? (await touchDisplayPollAsync(code)) || initialSession
+    : initialSession;
 
   if (!wantsStream) {
     return NextResponse.json({
@@ -96,7 +118,7 @@ export async function POST(req: Request) {
       );
     }
 
-    const updated = updatePairingState(body.code, body.hostToken, body.patch);
+    const updated = await updatePairingStateAsync(body.code, body.hostToken, body.patch);
     if (!updated.ok || !updated.session) {
       return NextResponse.json(
         { success: false, error: updated.error || 'Failed to update display state.' },

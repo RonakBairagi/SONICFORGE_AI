@@ -31,6 +31,7 @@ export interface SonicPodDisplayState {
 
 export interface PairingSession {
   code: string;
+  pairSecret: string;
   hostToken: string;
   createdAt: number;
   expiresAt: number;
@@ -64,6 +65,60 @@ function getListenersMap(): Map<string, Set<SessionListener>> {
 
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const SESSION_TTL_MS = 4 * 60 * 60 * 1000; // 4 hours
+const SESSION_TTL_SEC = Math.floor(SESSION_TTL_MS / 1000);
+
+export function hasUpstashRedisConfig(): boolean {
+  return Boolean(
+    process.env.UPSTASH_REDIS_REST_URL?.trim() &&
+      process.env.UPSTASH_REDIS_REST_TOKEN?.trim()
+  );
+}
+
+async function upstashCommand<T = unknown>(command: unknown[]): Promise<T | null> {
+  const url = process.env.UPSTASH_REDIS_REST_URL?.trim();
+  const token = process.env.UPSTASH_REDIS_REST_TOKEN?.trim();
+  if (!url || !token) return null;
+
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(command),
+      cache: 'no-store',
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { result?: T };
+    return data.result ?? null;
+  } catch {
+    return null;
+  }
+}
+
+async function saveSessionToRedis(session: PairingSession): Promise<void> {
+  if (!hasUpstashRedisConfig()) return;
+  const ttlSec = Math.max(60, Math.ceil((session.expiresAt - Date.now()) / 1000));
+  await upstashCommand([
+    'SET',
+    `sonicpod:session:${session.code}`,
+    JSON.stringify(session),
+    'EX',
+    ttlSec || SESSION_TTL_SEC,
+  ]);
+}
+
+async function loadSessionFromRedis(code: string): Promise<PairingSession | null> {
+  if (!hasUpstashRedisConfig()) return null;
+  const raw = await upstashCommand<string | null>(['GET', `sonicpod:session:${code}`]);
+  if (!raw || typeof raw !== 'string') return null;
+  try {
+    return JSON.parse(raw) as PairingSession;
+  } catch {
+    return null;
+  }
+}
 
 export function generatePairingCode(length = 6): string {
   const bytes = crypto.randomBytes(length);
@@ -72,6 +127,10 @@ export function generatePairingCode(length = 6): string {
     code += CODE_ALPHABET[bytes[i] % CODE_ALPHABET.length];
   }
   return code;
+}
+
+export function generatePairSecret(): string {
+  return crypto.randomBytes(9).toString('base64url'); // 12 URL-safe chars
 }
 
 export function normalizePairingCode(raw: string): string {
@@ -113,6 +172,7 @@ export function createPairingSession(initialState?: Partial<SonicPodDisplayState
   const now = Date.now();
   const session: PairingSession = {
     code,
+    pairSecret: generatePairSecret(),
     hostToken: crypto.randomBytes(16).toString('hex'),
     createdAt: now,
     expiresAt: now + SESSION_TTL_MS,
@@ -122,7 +182,9 @@ export function createPairingSession(initialState?: Partial<SonicPodDisplayState
     disconnected: false,
     state: {
       status: initialState?.status || 'idle',
-      assistantMessage: initialState?.assistantMessage || 'Connected to SonicPod Host. Waiting for playback or voice commands.',
+      assistantMessage:
+        initialState?.assistantMessage ||
+        'Connected to SonicPod Host. Waiting for playback or voice commands.',
       outputDeviceLabel: initialState?.outputDeviceLabel,
       inputDeviceLabel: initialState?.inputDeviceLabel,
       track: initialState?.track || null,
@@ -135,11 +197,47 @@ export function createPairingSession(initialState?: Partial<SonicPodDisplayState
   return session;
 }
 
+export async function createPairingSessionAsync(
+  initialState?: Partial<SonicPodDisplayState>
+): Promise<PairingSession> {
+  const session = createPairingSession(initialState);
+  await saveSessionToRedis(session);
+  return session;
+}
+
 export function getPairingSession(rawCode: string): PairingSession | null {
   purgeExpiredPairings();
   const code = normalizePairingCode(rawCode);
   if (!code) return null;
-  return getPairingsMap().get(code) || null;
+  const session = getPairingsMap().get(code) || null;
+  if (session && session.expiresAt <= Date.now()) {
+    getPairingsMap().delete(code);
+    return null;
+  }
+  return session;
+}
+
+export async function getPairingSessionAsync(rawCode: string): Promise<PairingSession | null> {
+  const local = getPairingSession(rawCode);
+  if (local) return local;
+  const code = normalizePairingCode(rawCode);
+  if (!code) return null;
+  const remote = await loadSessionFromRedis(code);
+  if (remote && remote.expiresAt > Date.now()) {
+    getPairingsMap().set(code, remote);
+    return remote;
+  }
+  return null;
+}
+
+export function verifySessionAccess(
+  session: PairingSession,
+  pairSecret?: string | null,
+  hostToken?: string | null
+): boolean {
+  if (hostToken && session.hostToken === hostToken) return true;
+  if (!pairSecret) return false;
+  return session.pairSecret === pairSecret;
 }
 
 export function subscribeToPairing(codeRaw: string, listener: SessionListener): () => void {
@@ -187,6 +285,20 @@ export function touchDisplayPoll(codeRaw: string): PairingSession | null {
   return session;
 }
 
+export async function touchDisplayPollAsync(codeRaw: string): Promise<PairingSession | null> {
+  const existing = await getPairingSessionAsync(codeRaw);
+  if (!existing || existing.disconnected) return existing;
+  if (!existing.displayConnected) {
+    existing.displayConnected = true;
+    existing.connectedClients = Math.max(1, existing.connectedClients);
+    existing.updatedAt = Date.now();
+    getPairingsMap().set(existing.code, existing);
+    await saveSessionToRedis(existing);
+    notifyListeners(existing.code, existing);
+  }
+  return existing;
+}
+
 export function updatePairingState(
   codeRaw: string,
   hostToken: string,
@@ -212,17 +324,36 @@ export function updatePairingState(
   return { ok: true, status: 200, session };
 }
 
+export async function updatePairingStateAsync(
+  codeRaw: string,
+  hostToken: string,
+  patch: Partial<SonicPodDisplayState>
+): Promise<{ ok: boolean; status: number; session?: PairingSession; error?: string }> {
+  const existing = await getPairingSessionAsync(codeRaw);
+  if (!existing) {
+    return { ok: false, status: 404, error: 'Pairing code expired or does not exist.' };
+  }
+  const result = updatePairingState(codeRaw, hostToken, patch);
+  if (result.ok && result.session) {
+    await saveSessionToRedis(result.session);
+  }
+  return result;
+}
+
 export function disconnectPairingSession(
   codeRaw: string,
-  hostToken?: string
+  hostToken?: string,
+  pairSecret?: string
 ): { ok: boolean; status: number; error?: string } {
   const session = getPairingSession(codeRaw);
   if (!session) {
     return { ok: false, status: 404, error: 'Pairing session not found.' };
   }
-  // Allow either the laptop host (with token) or the paired phone display (holding the session code) to disconnect cleanly.
-  if (hostToken && session.hostToken !== hostToken) {
-    return { ok: false, status: 403, error: 'Invalid host token.' };
+  const authorized =
+    (hostToken && session.hostToken === hostToken) ||
+    (pairSecret && session.pairSecret === pairSecret);
+  if (!authorized) {
+    return { ok: false, status: 403, error: 'Invalid authorization for this pairing session.' };
   }
 
   session.disconnected = true;
@@ -238,6 +369,22 @@ export function disconnectPairingSession(
   return { ok: true, status: 200 };
 }
 
+export async function disconnectPairingSessionAsync(
+  codeRaw: string,
+  hostToken?: string,
+  pairSecret?: string
+): Promise<{ ok: boolean; status: number; error?: string }> {
+  const session = await getPairingSessionAsync(codeRaw);
+  if (!session) {
+    return { ok: false, status: 404, error: 'Pairing session not found.' };
+  }
+  const res = disconnectPairingSession(codeRaw, hostToken, pairSecret);
+  if (res.ok) {
+    await saveSessionToRedis(session);
+  }
+  return res;
+}
+
 export function toPublicPairingSnapshot(session: PairingSession) {
   return {
     code: session.code,
@@ -251,26 +398,45 @@ export function toPublicPairingSnapshot(session: PairingSession) {
   };
 }
 
-export function detectLocalLanCandidates(hostHeader?: string | null): {
+export function detectLocalLanCandidates(
+  hostHeader?: string | null,
+  explicitPort?: string | number | null
+): {
   lanAddresses: string[];
   recommendedBaseUrl: string | null;
   port: string;
+  isLocalEnvironment: boolean;
 } {
-  const parsedPort = hostHeader?.includes(':')
-    ? hostHeader.split(':').pop() || process.env.PORT || '3000'
-    : process.env.PORT || '3000';
-  const port = /^\d+$/.test(parsedPort) ? parsedPort : '3000';
+  let port = '';
+  if (explicitPort && /^\d+$/.test(String(explicitPort))) {
+    port = String(explicitPort);
+  } else if (hostHeader && hostHeader.includes(':')) {
+    const maybePort = hostHeader.split(':').pop() || '';
+    if (/^\d+$/.test(maybePort)) port = maybePort;
+  }
+  if (!port) {
+    port = process.env.PORT || '3000';
+  }
+
+  const hostOnly = (hostHeader || '').split(':')[0].toLowerCase();
+  const isLocalEnvironment =
+    Boolean(!process.env.VERCEL) &&
+    (!hostOnly ||
+      hostOnly === 'localhost' ||
+      hostOnly === '127.0.0.1' ||
+      /^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[0-1])\.)/.test(hostOnly));
 
   const interfaces = os.networkInterfaces();
   const ipv4Candidates: string[] = [];
 
   for (const [ifaceName, addrs] of Object.entries(interfaces)) {
     if (!addrs) continue;
-    // Deprioritize virtual adapters like vEthernet / VMware / VirtualBox when possible
-    const isVirtual = /vethernet|vmware|virtualbox|vbox|wsl|loopback|tailscale|docker/i.test(ifaceName);
+    const isVirtual = /vethernet|vmware|virtualbox|vbox|wsl|loopback|tailscale|docker|hyper-v/i.test(
+      ifaceName
+    );
     for (const addr of addrs) {
       if (addr.family !== 'IPv4' || addr.internal) continue;
-      if (addr.address.startsWith('169.254.')) continue; // link-local apipa
+      if (addr.address.startsWith('169.254.')) continue;
       if (!isVirtual) {
         ipv4Candidates.unshift(addr.address);
       } else {
@@ -279,25 +445,19 @@ export function detectLocalLanCandidates(hostHeader?: string | null): {
     }
   }
 
-  // Sort RFC1918 home/college Wi-Fi addresses first (192.168.*, then 10.*, then 172.*)
   const unique = Array.from(new Set(ipv4Candidates)).sort((a, b) => {
     const rank = (ip: string) =>
       ip.startsWith('192.168.') ? 0 : ip.startsWith('10.') ? 1 : ip.startsWith('172.') ? 2 : 3;
     return rank(a) - rank(b);
   });
 
-  const isLocalRequest =
-    !hostHeader ||
-    hostHeader.startsWith('localhost') ||
-    hostHeader.startsWith('127.0.0.1') ||
-    /^(192\.168\.|10\.|172\.)/.test(hostHeader);
-
   const recommendedBaseUrl =
-    isLocalRequest && unique.length > 0 ? `http://${unique[0]}:${port}` : null;
+    isLocalEnvironment && unique.length > 0 ? `http://${unique[0]}:${port}` : null;
 
   return {
-    lanAddresses: unique,
+    lanAddresses: isLocalEnvironment ? unique : [],
     recommendedBaseUrl,
     port,
+    isLocalEnvironment,
   };
 }
