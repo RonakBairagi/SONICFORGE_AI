@@ -1,11 +1,13 @@
 'use client';
 
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useAudioPlayer } from '@/context/AudioPlayerContext';
 import {
   broadcastSonicPodPatch,
   fetchLyricsForTrack,
   getStoredHostPairing,
+  subscribeStoredHostPairing,
+  type ActiveHostPairing,
 } from '@/lib/sonicpod/host-broadcaster';
 
 /**
@@ -14,18 +16,52 @@ import {
  */
 export function SonicPodGlobalSync() {
   const { current, isPlaying, currentTime, duration } = useAudioPlayer();
+  const [activePairing, setActivePairing] = useState<ActiveHostPairing | null>(null);
   const lastTrackKeyRef = useRef<string>('');
   const lastPushTsRef = useRef<number>(0);
   const prevPlayingRef = useRef<boolean>(false);
+  const prevPairingCodeRef = useRef<string>('');
 
   useEffect(() => {
-    const pairing = getStoredHostPairing();
-    if (!pairing || !current) return;
+    setActivePairing(getStoredHostPairing());
+    return subscribeStoredHostPairing((next) => {
+      setActivePairing(next);
+    });
+  }, []);
+
+  useEffect(() => {
+    const pairing = activePairing || getStoredHostPairing();
+    if (!pairing) {
+      prevPairingCodeRef.current = '';
+      return;
+    }
+
+    const pairingJustStarted = pairing.code !== prevPairingCodeRef.current;
+    if (pairingJustStarted) {
+      prevPairingCodeRef.current = pairing.code;
+      lastTrackKeyRef.current = '';
+    }
+
+    if (!current) {
+      if (lastTrackKeyRef.current !== '') {
+        lastTrackKeyRef.current = '';
+        prevPlayingRef.current = false;
+        broadcastSonicPodPatch(pairing, {
+          status: 'stopped',
+          playback: {
+            isPlaying: false,
+            currentTimeSec: 0,
+            durationSec: 0,
+            updatedAt: Date.now(),
+          },
+        });
+      }
+      return;
+    }
 
     let title = '';
     let artist = 'SonicForge AI';
     let album: string | undefined;
-    let artworkUrl: string | undefined;
     let isPreview = false;
     let userProvidedLyrics: string | undefined;
     let trackKey = '';
@@ -53,20 +89,25 @@ export function SonicPodGlobalSync() {
     const now = Date.now();
     const shouldPushHeartbeat = isPlaying && now - lastPushTsRef.current >= 1500;
 
-    if (!trackChanged && !playStateChanged && !shouldPushHeartbeat) {
+    if (!pairingJustStarted && !trackChanged && !playStateChanged && !shouldPushHeartbeat) {
       return;
     }
 
     lastPushTsRef.current = now;
     prevPlayingRef.current = isPlaying;
 
+    const status = isPlaying
+      ? ('playing' as const)
+      : (currentTime || 0) <= 0.01
+        ? ('stopped' as const)
+        : ('paused' as const);
+
     const playbackPatch = {
-      status: (isPlaying ? 'playing' : 'paused') as 'playing' | 'paused',
+      status,
       track: {
         title,
         artist,
         album,
-        artworkUrl,
         isPreview,
       },
       playback: {
@@ -79,7 +120,6 @@ export function SonicPodGlobalSync() {
 
     if (trackChanged) {
       lastTrackKeyRef.current = trackKey;
-      // Push track change immediately with lyrics reset, then resolve lyrics asynchronously
       broadcastSonicPodPatch(pairing, {
         ...playbackPatch,
         lyrics: null,
@@ -100,7 +140,7 @@ export function SonicPodGlobalSync() {
     } else {
       broadcastSonicPodPatch(pairing, playbackPatch);
     }
-  }, [current, isPlaying, currentTime, duration]);
+  }, [activePairing, current, isPlaying, currentTime, duration]);
 
   return null;
 }

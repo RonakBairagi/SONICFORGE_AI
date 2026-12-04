@@ -26,6 +26,52 @@ async function renderQrSvg(url: string): Promise<string> {
   }
 }
 
+async function checkFirestoreDbExists(): Promise<{
+  ok: boolean;
+  errorCode?: string;
+  error?: string;
+}> {
+  const projectId = process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID?.trim() || 'sonicforge-ai';
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 3500);
+  try {
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      projectId
+    )}/databases/(default)/documents/sonicpod_sessions/_probe`;
+    const res = await fetch(url, { signal: controller.signal, cache: 'no-store' });
+    if (res.status === 404) {
+      const text = await res.text().catch(() => '');
+      if (text.includes('database (default)') && /does not exist|NOT_FOUND/i.test(text)) {
+        return {
+          ok: false,
+          errorCode: 'CLOUD_RELAY_UNCONFIGURED',
+          error: `Cloud Relay requires either Cloud Firestore to be enabled in Firebase project "${projectId}" (plus publishing firestore.rules) or setting free Upstash Redis keys (UPSTASH_REDIS_REST_URL & UPSTASH_REDIS_REST_TOKEN) in Vercel.`,
+        };
+      }
+      return { ok: true };
+    }
+    if (res.status === 403) {
+      return {
+        ok: false,
+        errorCode: 'FIRESTORE_RULES_REQUIRED',
+        error: `Cloud Firestore exists on "${projectId}", but Firestore security rules currently block "sonicpod_sessions". Publish the updated firestore.rules in Firebase Console, or add free Upstash Redis keys in Vercel.`,
+      };
+    }
+    return { ok: true };
+  } catch (err) {
+    const isAbort = err instanceof Error && err.name === 'AbortError';
+    return {
+      ok: false,
+      errorCode: isAbort ? 'CLOUD_RELAY_TIMEOUT' : 'CLOUD_RELAY_UNREACHABLE',
+      error: isAbort
+        ? 'Cloud Relay check timed out reaching Firestore.'
+        : 'Unable to reach Cloud Relay service.',
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function GET(req: Request) {
   const url = new URL(req.url);
   const code = (url.searchParams.get('code') || '').trim();
@@ -76,11 +122,6 @@ export async function POST(req: Request) {
     const lan = detectLocalLanCandidates(hostHeader, body.clientPort);
     const redisEnabled = hasUpstashRedisConfig();
 
-    const session = await createPairingSessionAsync({
-      outputDeviceLabel: body.outputDeviceLabel,
-      inputDeviceLabel: body.inputDeviceLabel,
-    });
-
     const requestedMode = body.mode || 'auto';
     const isCloudEnvironment = !lan.isLocalEnvironment;
     const activeMode: 'local_lan' | 'cloud_redis' | 'cloud_firestore' =
@@ -89,6 +130,41 @@ export async function POST(req: Request) {
           ? 'cloud_redis'
           : 'cloud_firestore'
         : 'local_lan';
+
+    // Validate transport prerequisites BEFORE returning a broken session
+    if (activeMode === 'local_lan' && lan.lanAddresses.length === 0) {
+      return NextResponse.json(
+        {
+          success: false,
+          errorCode: 'LAN_UNAVAILABLE',
+          mode: activeMode,
+          error: isCloudEnvironment
+            ? 'Local Wi-Fi (LAN Direct) cannot be hosted from Vercel because the cloud server cannot access your laptop’s private Wi-Fi IP. Choose Cloud Relay or run SonicForge locally (`npm run dev`).'
+            : 'No reachable private Wi-Fi/LAN IPv4 address was detected on this laptop. Connect to Wi-Fi on the same network as your phone, then click Retry.',
+        },
+        { status: 422 }
+      );
+    }
+
+    if (activeMode === 'cloud_firestore') {
+      const dbStatus = await checkFirestoreDbExists();
+      if (!dbStatus.ok) {
+        return NextResponse.json(
+          {
+            success: false,
+            errorCode: dbStatus.errorCode || 'CLOUD_RELAY_UNCONFIGURED',
+            mode: activeMode,
+            error: dbStatus.error,
+          },
+          { status: 503 }
+        );
+      }
+    }
+
+    const session = await createPairingSessionAsync({
+      outputDeviceLabel: body.outputDeviceLabel,
+      inputDeviceLabel: body.inputDeviceLabel,
+    });
 
     const selectedLanIp =
       body.preferredLanIp && lan.lanAddresses.includes(body.preferredLanIp)
@@ -100,7 +176,7 @@ export async function POST(req: Request) {
       url.protocol.replace(':', '') ||
       (isCloudEnvironment ? 'https' : 'http');
 
-    const localLanBaseUrl = selectedLanIp ? `http://${selectedLanIp}:${lan.port}` : null;
+    const localLanBaseUrl = selectedLanIp ? `http://${selectedLanIp}:${lan.port}` : '';
     const cloudBaseUrl = `${protocol}://${hostHeader}`;
 
     const modeParam =
@@ -111,11 +187,9 @@ export async function POST(req: Request) {
           : 'cloud';
 
     const targetBaseUrl =
-      activeMode === 'local_lan' ? localLanBaseUrl || '' : cloudBaseUrl;
+      activeMode === 'local_lan' ? localLanBaseUrl : cloudBaseUrl;
 
-    const displayUrl = targetBaseUrl
-      ? `${targetBaseUrl}/sonicpod/display?code=${encodeURIComponent(session.code)}&k=${encodeURIComponent(session.pairSecret)}&mode=${modeParam}`
-      : '';
+    const displayUrl = `${targetBaseUrl}/sonicpod/display?code=${encodeURIComponent(session.code)}&k=${encodeURIComponent(session.pairSecret)}&mode=${modeParam}`;
 
     const alternateUrls =
       activeMode === 'local_lan'
@@ -125,7 +199,17 @@ export async function POST(req: Request) {
           )
         : [];
 
-    const qrSvg = displayUrl ? await renderQrSvg(displayUrl) : '';
+    const qrSvg = await renderQrSvg(displayUrl);
+    if (!qrSvg) {
+      return NextResponse.json(
+        {
+          success: false,
+          errorCode: 'QR_GENERATION_FAILED',
+          error: 'Could not render pairing QR code.',
+        },
+        { status: 500 }
+      );
+    }
 
     return NextResponse.json({
       success: true,
@@ -141,16 +225,13 @@ export async function POST(req: Request) {
         displayUrl,
         alternateUrls,
         qrSvg,
-        lanUnavailableReason:
-          activeMode === 'local_lan' && !localLanBaseUrl
-            ? 'No reachable private Wi-Fi/LAN IPv4 address was detected on this machine. Connect your laptop and phone to the same Wi-Fi network, or switch to Cloud Relay mode.'
-            : null,
+        lanUnavailableReason: null,
       },
     });
   } catch (error) {
     console.error('[SonicPod Pair API] POST Error:', error);
     return NextResponse.json(
-      { success: false, error: 'Failed to create phone companion pairing session.' },
+      { success: false, errorCode: 'PAIR_INTERNAL_ERROR', error: 'Failed to create phone companion pairing session.' },
       { status: 500 }
     );
   }

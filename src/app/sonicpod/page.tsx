@@ -143,19 +143,24 @@ export default function SonicPodPage() {
   pairingRef.current = pairing;
   const lastSyncPushRef = useRef(0);
   const inFlightCommandRef = useRef(false);
+  const inFlightPairRef = useRef(false);
+  const pairAbortRef = useRef<AbortController | null>(null);
 
   const selectedOutputLabel =
     outputDevices.find((d) => d.deviceId === selectedOutputId)?.label || 'System Default Speaker';
   const selectedInputLabel =
     inputDevices.find((d) => d.deviceId === selectedMicId)?.label || 'System Default Microphone';
 
-  // Restore active pairing across refreshes
+  // Restore active pairing across refreshes & abort pending pairing request on unmount
   useEffect(() => {
     const saved = getStoredHostPairing();
     if (saved) {
       setPairing(saved);
       pairingRef.current = saved;
     }
+    return () => {
+      pairAbortRef.current?.abort();
+    };
   }, []);
 
   // Sync state snapshot cleanly to any paired Phone Display (LAN, Redis, or Cloud Firestore)
@@ -472,7 +477,7 @@ export default function SonicPodPage() {
     setIsTrackPlaying(false);
     setTrackTimeSec(0);
     pushDisplayUpdate({
-      status: 'paused',
+      status: 'stopped',
       playback: {
         isPlaying: false,
         currentTimeSec: 0,
@@ -620,6 +625,14 @@ export default function SonicPodPage() {
   }, [pairing?.code, pairing?.pairSecret, pairing?.mode]);
 
   const handleStartPhonePairing = async () => {
+    if (inFlightPairRef.current) return;
+    inFlightPairRef.current = true;
+    pairAbortRef.current?.abort();
+
+    const controller = new AbortController();
+    pairAbortRef.current = controller;
+    const timeoutId = setTimeout(() => controller.abort(), 8000);
+
     setIsCreatingPair(true);
     setPairingRelayError(null);
     try {
@@ -637,8 +650,11 @@ export default function SonicPodPage() {
           clientPort,
           mode: pairModePref,
         }),
+        signal: controller.signal,
       });
-      const data = (await res.json()) as {
+
+      const rawText = await res.text().catch(() => '');
+      let data: {
         success?: boolean;
         hostToken?: string;
         pairSecret?: string;
@@ -646,9 +662,18 @@ export default function SonicPodPage() {
           state: SonicPodDisplayState;
         };
         error?: string;
-      };
+      } = {};
+
+      if (rawText) {
+        try {
+          data = JSON.parse(rawText);
+        } catch {
+          throw new Error(`Invalid JSON returned by /api/sonicpod/pair (HTTP ${res.status}).`);
+        }
+      }
+
       if (!res.ok || !data.success || !data.pairing || !data.hostToken || !data.pairSecret) {
-        throw new Error(data.error || 'Could not start phone pairing.');
+        throw new Error(data.error || `Could not start phone pairing (HTTP ${res.status}).`);
       }
 
       const initialState: SonicPodDisplayState = activeTrack
@@ -690,9 +715,10 @@ export default function SonicPodPage() {
           createdAt: nextPairing.createdAt,
           expiresAt: nextPairing.expiresAt,
           state: initialState,
+          skipProbe: true,
         });
         if (!pub.ok) {
-          setPairingRelayError(pub.error || 'Cloud relay initialization failed.');
+          throw new Error(pub.error || 'Cloud relay initialization failed.');
         }
       } else if (activeTrack) {
         await broadcastSonicPodPatch(nextPairing, initialState);
@@ -701,15 +727,20 @@ export default function SonicPodPage() {
       setPairing(nextPairing);
       pairingRef.current = nextPairing;
       setStoredHostPairing(nextPairing);
-
-      if (nextPairing.lanUnavailableReason) {
-        setPairingRelayError(nextPairing.lanUnavailableReason);
-      } else {
-        success('Phone Pairing Ready', `Scan the QR code or open the link on your phone.`);
-      }
+      success('Phone Pairing Ready', 'Scan the QR code or open the link on your phone.');
     } catch (err) {
-      error('Pairing Error', err instanceof Error ? err.message : 'Unable to start pairing.');
+      const isAbort = err instanceof Error && err.name === 'AbortError';
+      const msg = isAbort
+        ? 'Pairing request timed out after 8 seconds. Check network/relay availability and click Retry.'
+        : err instanceof Error
+          ? err.message
+          : 'Unable to start pairing.';
+      setPairingRelayError(msg);
+      error('Pairing Error', msg);
     } finally {
+      clearTimeout(timeoutId);
+      inFlightPairRef.current = false;
+      pairAbortRef.current = null;
       setIsCreatingPair(false);
     }
   };
@@ -759,7 +790,7 @@ export default function SonicPodPage() {
         onEnded={() => {
           setIsTrackPlaying(false);
           pushDisplayUpdate({
-            status: 'paused',
+            status: 'stopped',
             playback: {
               isPlaying: false,
               currentTimeSec: 0,
@@ -946,9 +977,10 @@ export default function SonicPodPage() {
                   <select
                     id="sonicpod-relay-mode"
                     value={pairModePref}
-                    onChange={(e) =>
-                      setPairModePref(e.target.value as 'auto' | 'local_lan' | 'cloud')
-                    }
+                    onChange={(e) => {
+                      setPairModePref(e.target.value as 'auto' | 'local_lan' | 'cloud');
+                      setPairingRelayError(null);
+                    }}
                     className="w-full p-2 rounded-xl bg-white/80 dark:bg-charcoal-950/70 border border-plum-700/20 dark:border-white/10 text-xs text-charcoal-900 dark:text-white"
                   >
                     <option value="auto">Auto (Cloud Relay on Vercel / Direct Wi-Fi Locally)</option>
@@ -957,11 +989,33 @@ export default function SonicPodPage() {
                   </select>
                 </div>
 
+                {pairingRelayError && (
+                  <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-[11px] text-rose-600 dark:text-rose-300 space-y-2 leading-relaxed">
+                    <p>{pairingRelayError}</p>
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={handleStartPhonePairing}
+                        className="px-3 py-1 rounded-lg bg-rose-600 text-white font-bold text-[11px] hover:bg-rose-500"
+                      >
+                        Retry
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPairingRelayError(null)}
+                        className="px-2.5 py-1 rounded-lg bg-white/10 text-muted font-semibold text-[11px]"
+                      >
+                        Dismiss
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 <button
                   type="button"
                   disabled={isCreatingPair}
                   onClick={handleStartPhonePairing}
-                  className="w-full py-3 rounded-2xl bg-gradient-to-r from-plum-600 to-champagne-600 hover:from-plum-500 hover:to-champagne-500 text-white text-xs font-extrabold flex items-center justify-center gap-2"
+                  className="w-full py-3 rounded-2xl bg-gradient-to-r from-plum-600 to-champagne-600 hover:from-plum-500 hover:to-champagne-500 text-white text-xs font-extrabold flex items-center justify-center gap-2 disabled:opacity-60"
                 >
                   {isCreatingPair ? (
                     <>

@@ -7,7 +7,7 @@ import {
   setDoc,
   type Unsubscribe,
 } from 'firebase/firestore';
-import { firestore } from '@/lib/firebase';
+import { firebaseConfig, firestore } from '@/lib/firebase';
 import type { SonicPodDisplayState } from './pairing-store';
 
 export type RelayMode = 'local_lan' | 'cloud_firestore' | 'cloud_redis';
@@ -24,6 +24,8 @@ export interface CloudPairingDocument {
   state: SonicPodDisplayState;
 }
 
+const FIRESTORE_TIMEOUT_MS = 5000;
+
 export function buildCloudSessionDocId(code: string, pairSecret: string): string {
   const safeCode = code.toUpperCase().replace(/[^A-Z0-9]/g, '');
   const safeSecret = pairSecret.replace(/[^A-Za-z0-9_-]/g, '');
@@ -32,7 +34,6 @@ export function buildCloudSessionDocId(code: string, pairSecret: string): string
 
 export async function sha256HexClient(raw: string): Promise<string> {
   if (typeof window === 'undefined' || !window.crypto?.subtle) {
-    // Fallback deterministic non-empty hash when SubtleCrypto unavailable (non-secure HTTP contexts)
     let h = 2166136261;
     for (let i = 0; i < raw.length; i++) {
       h ^= raw.charCodeAt(i);
@@ -47,6 +48,92 @@ export async function sha256HexClient(raw: string): Promise<string> {
     .join('');
 }
 
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(`${label} timed out after ${Math.round(ms / 1000)}s.`));
+    }, ms);
+    promise.then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
+/**
+ * Fast REST check before invoking Firebase Web SDK `setDoc`, because Firebase SDK v10
+ * silently queues writes forever if the `(default)` Firestore database has not been created.
+ */
+async function probeFirestoreDatabase(timeoutMs = 3500): Promise<{
+  reachable: boolean;
+  errorCode?: string;
+  error?: string;
+}> {
+  const projectId = firebaseConfig?.projectId;
+  if (!projectId) {
+    return {
+      reachable: false,
+      errorCode: 'FIREBASE_UNAVAILABLE',
+      error: 'Firebase project configuration is missing.',
+    };
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const probeUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      projectId
+    )}/databases/(default)/documents/sonicpod_sessions/_healthcheck`;
+    const res = await fetch(probeUrl, {
+      method: 'GET',
+      signal: controller.signal,
+      cache: 'no-store',
+    });
+
+    // If database doesn't exist, Google returns 404 with message mentioning "does not exist"
+    if (res.status === 404) {
+      const bodyText = await res.text().catch(() => '');
+      if (/does not exist|datastore\/setup|NOT_FOUND/i.test(bodyText) && bodyText.includes('database (default)')) {
+        return {
+          reachable: false,
+          errorCode: 'FIRESTORE_DATABASE_MISSING',
+          error: `Cloud Firestore database is not created yet for Firebase project "${projectId}". Enable Firestore in Firebase Console (and publish firestore.rules), add free Upstash Redis keys on Vercel, or switch to Local Wi-Fi mode locally.`,
+        };
+      }
+      // 404 for the dummy document itself (when DB exists & rules permit get on null) means DB IS live!
+      return { reachable: true };
+    }
+
+    if (res.status === 403) {
+      return {
+        reachable: false,
+        errorCode: 'FIRESTORE_RULES_REQUIRED',
+        error:
+          'Cloud Firestore is active, but security rules blocked `sonicpod_sessions`. Publish the updated `firestore.rules` in Firebase Console to allow pairing sessions.',
+      };
+    }
+
+    return { reachable: true };
+  } catch (err) {
+    const isAbort = err instanceof Error && err.name === 'AbortError';
+    return {
+      reachable: false,
+      errorCode: isAbort ? 'FIRESTORE_TIMEOUT' : 'FIRESTORE_NETWORK_ERROR',
+      error: isAbort
+        ? 'Could not reach Cloud Firestore in time. Check internet access or switch to Local Wi-Fi mode.'
+        : 'Network error reaching Cloud Firestore.',
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function publishSonicPodToCloudRelay(params: {
   code: string;
   pairSecret: string;
@@ -56,6 +143,7 @@ export async function publishSonicPodToCloudRelay(params: {
   disconnected?: boolean;
   displayConnected?: boolean;
   state: SonicPodDisplayState;
+  skipProbe?: boolean;
 }): Promise<{ ok: boolean; errorCode?: string; error?: string }> {
   if (!firestore) {
     return {
@@ -65,26 +153,41 @@ export async function publishSonicPodToCloudRelay(params: {
     };
   }
 
+  if (!params.skipProbe) {
+    const probe = await probeFirestoreDatabase();
+    if (!probe.reachable) {
+      return {
+        ok: false,
+        errorCode: probe.errorCode,
+        error: probe.error,
+      };
+    }
+  }
+
   try {
     const docId = buildCloudSessionDocId(params.code, params.pairSecret);
     const hostTokenHash = await sha256HexClient(params.hostToken);
     const ref = doc(firestore, 'sonicpod_sessions', docId);
     const now = Date.now();
 
-    await setDoc(
-      ref,
-      {
-        code: params.code,
-        hostTokenHash,
-        createdAt: params.createdAt || now,
-        expiresAt: params.expiresAt,
-        updatedAt: now,
-        displayConnected: params.displayConnected ?? false,
-        connectedClients: params.displayConnected ? 1 : 0,
-        disconnected: Boolean(params.disconnected),
-        state: JSON.parse(JSON.stringify(params.state)),
-      },
-      { merge: true }
+    await withTimeout(
+      setDoc(
+        ref,
+        {
+          code: params.code,
+          hostTokenHash,
+          createdAt: params.createdAt || now,
+          expiresAt: params.expiresAt,
+          updatedAt: now,
+          displayConnected: params.displayConnected ?? false,
+          connectedClients: params.displayConnected ? 1 : 0,
+          disconnected: Boolean(params.disconnected),
+          state: JSON.parse(JSON.stringify(params.state)),
+        },
+        { merge: true }
+      ),
+      FIRESTORE_TIMEOUT_MS,
+      'Cloud Firestore write'
     );
 
     return { ok: true };
@@ -99,7 +202,11 @@ export async function publishSonicPodToCloudRelay(params: {
 
     return {
       ok: false,
-      errorCode: isPermDenied ? 'FIRESTORE_RULES_REQUIRED' : 'FIRESTORE_WRITE_FAILED',
+      errorCode: isPermDenied
+        ? 'FIRESTORE_RULES_REQUIRED'
+        : msg.includes('timed out')
+          ? 'FIRESTORE_TIMEOUT'
+          : 'FIRESTORE_WRITE_FAILED',
       error: isPermDenied
         ? 'Firebase Firestore blocked the SonicPod relay write. Publish the updated firestore.rules (`sonicpod_sessions`) in Firebase Console or set UPSTASH_REDIS_REST_URL + UPSTASH_REDIS_REST_TOKEN on Vercel.'
         : msg,
@@ -116,18 +223,22 @@ export async function acknowledgePhoneDisplayInFirestore(params: {
   try {
     const docId = buildCloudSessionDocId(params.code, params.pairSecret);
     const ref = doc(firestore, 'sonicpod_sessions', docId);
-    const snap = await getDoc(ref);
+    const snap = await withTimeout(getDoc(ref), 4000, 'Firestore session check');
     if (!snap.exists()) return false;
     const data = snap.data() as CloudPairingDocument;
-    await setDoc(
-      ref,
-      {
-        hostTokenHash: data.hostTokenHash,
-        displayConnected: params.disconnected ? false : true,
-        disconnected: params.disconnected ? true : data.disconnected,
-        updatedAt: Date.now(),
-      },
-      { merge: true }
+    await withTimeout(
+      setDoc(
+        ref,
+        {
+          hostTokenHash: data.hostTokenHash,
+          displayConnected: params.disconnected ? false : true,
+          disconnected: params.disconnected ? true : data.disconnected,
+          updatedAt: Date.now(),
+        },
+        { merge: true }
+      ),
+      4000,
+      'Firestore acknowledge'
     );
     return true;
   } catch {

@@ -20,7 +20,7 @@ export interface SonicPodPlaybackSnapshot {
 }
 
 export interface SonicPodDisplayState {
-  status: 'idle' | 'listening' | 'playing' | 'paused' | 'error';
+  status: 'idle' | 'listening' | 'playing' | 'paused' | 'stopped' | 'error';
   assistantMessage?: string;
   outputDeviceLabel?: string;
   inputDeviceLabel?: string;
@@ -79,6 +79,8 @@ async function upstashCommand<T = unknown>(command: unknown[]): Promise<T | null
   const token = process.env.UPSTASH_REDIS_REST_TOKEN?.trim();
   if (!url || !token) return null;
 
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4000);
   try {
     const res = await fetch(url, {
       method: 'POST',
@@ -88,12 +90,15 @@ async function upstashCommand<T = unknown>(command: unknown[]): Promise<T | null
       },
       body: JSON.stringify(command),
       cache: 'no-store',
+      signal: controller.signal,
     });
     if (!res.ok) return null;
     const data = (await res.json()) as { result?: T };
     return data.result ?? null;
   } catch {
     return null;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
