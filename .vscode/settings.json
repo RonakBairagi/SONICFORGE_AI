@@ -5,5 +5,6 @@
   },
   "typescript.tsdk": "C:\\Users\\imyin\\AppData\\Local\\Programs\\Antigravity IDE\\resources\\app\\node_modules\\typescript\\lib",
   "typescript.validate.enable": true,
-  "javascript.validate.enable": true
+  "javascript.validate.enable": true,
+  "python-envs.defaultEnvManager": "ms-python.python:system"
 }
