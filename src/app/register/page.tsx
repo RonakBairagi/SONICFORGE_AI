@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
@@ -17,14 +17,21 @@ import {
   Moon,
   Zap,
 } from 'lucide-react';
-import { useAuth } from '@/context/AuthContext';
+import { formatFirebaseAuthError, useAuth } from '@/context/AuthContext';
 import { useToast } from '@/context/ToastContext';
 import { useTheme } from '@/context/ThemeContext';
 import { AnimatedBackground } from '@/components/ui/AnimatedBackground';
 
 export default function RegisterPage() {
   const router = useRouter();
-  const { registerWithEmail, signInWithGoogle, signInWithGoogleRedirect } = useAuth();
+  const {
+    user,
+    loading: authLoading,
+    redirectError,
+    registerWithEmail,
+    signInWithGoogle,
+    signInWithGoogleRedirect,
+  } = useAuth();
   const { success, error, info } = useToast();
   const { theme, toggleTheme } = useTheme();
 
@@ -36,6 +43,18 @@ export default function RegisterPage() {
   const [loading, setLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [unauthorizedDomain, setUnauthorizedDomain] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!authLoading && user) {
+      router.replace('/dashboard');
+    }
+  }, [authLoading, user, router]);
+
+  useEffect(() => {
+    if (redirectError) {
+      setErrorMessage(redirectError);
+    }
+  }, [redirectError]);
 
   const handleRegister = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -75,6 +94,7 @@ export default function RegisterPage() {
   };
 
   const handleGoogleSignUp = async (useRedirect = false) => {
+    if (loading) return;
     setErrorMessage(null);
     setUnauthorizedDomain(null);
     setLoading(true);
@@ -87,18 +107,15 @@ export default function RegisterPage() {
         router.push('/dashboard');
       }
     } catch (err: unknown) {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const code = (err as any)?.code;
-      if (code === 'auth/unauthorized-domain') {
-        const hostname = typeof window !== 'undefined' ? window.location.hostname : 'localhost';
-        setUnauthorizedDomain(hostname);
-        setErrorMessage(
-          `Google Sign-In is blocked because "${hostname}" is not in Firebase Authorized Domains.`
-        );
-      } else if (code !== 'auth/popup-closed-by-user') {
-        const msg = err instanceof Error ? err.message : 'Google sign-up error';
-        setErrorMessage(msg);
-        error('Google Sign-up Error', msg);
+      const parsed = formatFirebaseAuthError(err);
+      if (parsed.unauthorizedDomain) {
+        setUnauthorizedDomain(parsed.unauthorizedDomain);
+      }
+      if (parsed.cancelled) {
+        info('Sign-Up Cancelled', parsed.message);
+      } else {
+        setErrorMessage(parsed.message);
+        error('Google Sign-up Error', parsed.message);
       }
     } finally {
       setLoading(false);

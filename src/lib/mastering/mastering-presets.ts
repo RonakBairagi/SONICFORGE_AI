@@ -49,7 +49,14 @@ export interface TrimAndFadeSettings {
   fadeOutSec: number;
 }
 
+export interface NoiseCleanupSettings {
+  enabled: boolean;
+  highPassHz: number;      // 20 .. 140 Hz (removes low-end rumble/hum)
+  gateThresholdDb: number; // -70 .. -25 dB (soft downward expander/gate)
+}
+
 export interface MasteringSettings {
+  noiseCleanup: NoiseCleanupSettings;
   eq: EqSettings;
   compressor: CompressorSettings;
   stereo: StereoSettings;
@@ -67,6 +74,11 @@ export interface MasteringPreset {
 }
 
 export const DEFAULT_MASTERING_SETTINGS: MasteringSettings = {
+  noiseCleanup: {
+    enabled: false,
+    highPassHz: 60,
+    gateThresholdDb: -56,
+  },
   eq: {
     enabled: true,
     lowDb: 0,
@@ -119,6 +131,7 @@ export const MASTERING_PRESETS: MasteringPreset[] = [
     name: 'Flat / Neutral',
     summary: 'Starting point with neutral EQ and gentle safety limiting only.',
     settings: {
+      noiseCleanup: { enabled: false, highPassHz: 60, gateThresholdDb: -56 },
       eq: { enabled: false, lowDb: 0, lowMidDb: 0, midDb: 0, highMidDb: 0, highDb: 0 },
       compressor: { enabled: false, thresholdDb: -14, ratio: 1.5, attackMs: 15, releaseMs: 200, makeupGainDb: 0 },
       stereo: { enabled: false, balance: 0, width: 1.0 },
@@ -132,6 +145,7 @@ export const MASTERING_PRESETS: MasteringPreset[] = [
     name: 'Balanced',
     summary: 'Suggested starting point: mild sub warmth, gentle glue compression, and peak safety.',
     settings: {
+      noiseCleanup: { enabled: false, highPassHz: 35, gateThresholdDb: -60 },
       eq: { enabled: true, lowDb: 1.5, lowMidDb: -1.0, midDb: 0.5, highMidDb: 1.5, highDb: 1.5 },
       compressor: { enabled: true, thresholdDb: -16, ratio: 2.4, attackMs: 12, releaseMs: 180, makeupGainDb: 2.0 },
       stereo: { enabled: true, balance: 0, width: 1.1 },
@@ -145,6 +159,7 @@ export const MASTERING_PRESETS: MasteringPreset[] = [
     name: 'Vocal Clarity',
     summary: 'Suggested starting point: attenuates 250 Hz mud and lifts upper-mid articulation.',
     settings: {
+      noiseCleanup: { enabled: true, highPassHz: 75, gateThresholdDb: -54 },
       eq: { enabled: true, lowDb: -1.0, lowMidDb: -2.5, midDb: 1.5, highMidDb: 3.5, highDb: 2.0 },
       compressor: { enabled: true, thresholdDb: -18, ratio: 3.0, attackMs: 8, releaseMs: 140, makeupGainDb: 2.5 },
       stereo: { enabled: true, balance: 0, width: 1.0 },
@@ -158,6 +173,7 @@ export const MASTERING_PRESETS: MasteringPreset[] = [
     name: 'Warm',
     summary: 'Suggested starting point: fuller low end with softened upper-high brightness.',
     settings: {
+      noiseCleanup: { enabled: false, highPassHz: 30, gateThresholdDb: -60 },
       eq: { enabled: true, lowDb: 3.0, lowMidDb: 1.5, midDb: 0.5, highMidDb: -1.5, highDb: -2.0 },
       compressor: { enabled: true, thresholdDb: -15, ratio: 2.2, attackMs: 18, releaseMs: 240, makeupGainDb: 2.0 },
       stereo: { enabled: true, balance: 0, width: 1.05 },
@@ -171,6 +187,7 @@ export const MASTERING_PRESETS: MasteringPreset[] = [
     name: 'Bright',
     summary: 'Suggested starting point: opens high-frequency sheen and acoustic shimmer.',
     settings: {
+      noiseCleanup: { enabled: false, highPassHz: 40, gateThresholdDb: -58 },
       eq: { enabled: true, lowDb: -0.5, lowMidDb: -1.5, midDb: 1.0, highMidDb: 2.5, highDb: 4.0 },
       compressor: { enabled: true, thresholdDb: -16, ratio: 2.5, attackMs: 10, releaseMs: 170, makeupGainDb: 2.0 },
       stereo: { enabled: true, balance: 0, width: 1.18 },
@@ -184,6 +201,7 @@ export const MASTERING_PRESETS: MasteringPreset[] = [
     name: 'Podcast',
     summary: 'Suggested starting point: tighter spoken-word dynamics and centered clarity.',
     settings: {
+      noiseCleanup: { enabled: true, highPassHz: 85, gateThresholdDb: -48 },
       eq: { enabled: true, lowDb: -3.0, lowMidDb: -2.0, midDb: 2.0, highMidDb: 3.0, highDb: 1.0 },
       compressor: { enabled: true, thresholdDb: -20, ratio: 4.0, attackMs: 5, releaseMs: 120, makeupGainDb: 4.0 },
       stereo: { enabled: true, balance: 0, width: 0.85 },
@@ -212,6 +230,11 @@ export function clampMasteringSettings(
   const fadeOut = clampNum(input.trim.fadeOutSec, 0, Math.min(10, Math.max(0, trimmedLen - fadeIn)));
 
   return {
+    noiseCleanup: {
+      enabled: Boolean(input.noiseCleanup?.enabled),
+      highPassHz: clampNum(input.noiseCleanup?.highPassHz ?? 60, 20, 140),
+      gateThresholdDb: clampNum(input.noiseCleanup?.gateThresholdDb ?? -56, -70, -25),
+    },
     eq: {
       enabled: Boolean(input.eq.enabled),
       lowDb: clampNum(input.eq.lowDb, -12, 12),

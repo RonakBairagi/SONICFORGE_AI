@@ -883,12 +883,12 @@ export default function SonicMasteringSuitePage() {
 
         {/* DSP Rack: EQ, Dynamics, Stereo, Effects, Loudness, Trim */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          {/* 5-Band Parametric/Shelf EQ */}
+          {/* 5-Band Parametric/Shelf EQ + Noise & Rumble Cleanup */}
           <div className="glass-panel rounded-3xl p-5 space-y-4">
             <div className="flex items-center justify-between">
               <h2 className="text-sm font-extrabold text-charcoal-900 dark:text-white flex items-center gap-2">
                 <Waves className="w-4 h-4 text-champagne-500" />
-                5-Band Equalizer
+                5-Band Equalizer &amp; Noise Cleanup
               </h2>
               <div className="flex items-center gap-2">
                 <button
@@ -914,6 +914,82 @@ export default function SonicMasteringSuitePage() {
                 >
                   {settings.eq.enabled ? 'Active' : 'Bypassed'}
                 </button>
+              </div>
+            </div>
+
+            {/* Noise & Rumble Cleanup Stage */}
+            <div className="p-3.5 rounded-2xl bg-cream-100/60 dark:bg-charcoal-950/50 border border-plum-700/15 dark:border-white/10 space-y-2.5">
+              <div className="flex items-center justify-between text-xs">
+                <div>
+                  <span className="font-bold">Noise &amp; Rumble Cleanup (High-Pass + Export Gate)</span>
+                  <p className="text-[10px] text-muted">
+                    Gently cuts low mic rumble (&lt;60–100 Hz) and attenuates quiet pause hiss on WAV export.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateSettings((p) => ({
+                      ...p,
+                      noiseCleanup: { ...p.noiseCleanup, enabled: !p.noiseCleanup.enabled },
+                    }))
+                  }
+                  className={`text-[11px] font-bold px-2.5 py-1 rounded-lg shrink-0 ${
+                    settings.noiseCleanup.enabled
+                      ? 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300'
+                      : 'bg-slate-500/20 text-muted'
+                  }`}
+                >
+                  {settings.noiseCleanup.enabled ? 'Cleanup On' : 'Bypassed'}
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3 text-[11px]">
+                <div>
+                  <div className="flex justify-between mb-0.5">
+                    <span>Sub Rumble Cut</span>
+                    <span className="font-mono">{settings.noiseCleanup.highPassHz} Hz</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={20}
+                    max={140}
+                    step={5}
+                    disabled={!settings.noiseCleanup.enabled}
+                    value={settings.noiseCleanup.highPassHz}
+                    onChange={(e) =>
+                      updateSettings((p) => ({
+                        ...p,
+                        noiseCleanup: { ...p.noiseCleanup, highPassHz: Number(e.target.value) },
+                      }))
+                    }
+                    className="w-full accent-champagne-500 disabled:opacity-40"
+                  />
+                </div>
+                <div>
+                  <div className="flex justify-between mb-0.5">
+                    <span>Pause Gate Threshold</span>
+                    <span className="font-mono">{settings.noiseCleanup.gateThresholdDb} dB</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={-70}
+                    max={-25}
+                    step={2}
+                    disabled={!settings.noiseCleanup.enabled}
+                    value={settings.noiseCleanup.gateThresholdDb}
+                    onChange={(e) =>
+                      updateSettings((p) => ({
+                        ...p,
+                        noiseCleanup: {
+                          ...p.noiseCleanup,
+                          gateThresholdDb: Number(e.target.value),
+                        },
+                      }))
+                    }
+                    className="w-full accent-champagne-500 disabled:opacity-40"
+                  />
+                </div>
               </div>
             </div>
 

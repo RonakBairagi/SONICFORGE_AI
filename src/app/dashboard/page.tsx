@@ -26,10 +26,18 @@ import {
   Zap,
   HeartHandshake,
   Cpu,
+  SlidersHorizontal,
+  Gamepad2,
+  MapPin,
+  HeartPulse,
 } from 'lucide-react';
 import { AppShell } from '@/components/layout/AppShell';
 import { useAuth } from '@/context/AuthContext';
 import { useAudioPlayer } from '@/context/AudioPlayerContext';
+import {
+  ExperienceModeOnboardingModal,
+  ExperienceModeSelector,
+} from '@/components/onboarding/ExperienceModeOnboarding';
 import {
   getUserTracks,
   getUserSoundEffects,
@@ -39,7 +47,7 @@ import { GeneratedTrack, GeneratedSoundEffect, StudioProject } from '@/types';
 import { formatDate, downloadAudioFile } from '@/lib/utils';
 
 export default function DashboardPage() {
-  const { user, profile } = useAuth();
+  const { user, profile, experienceLevel, onboardingCompleted, setExperienceLevel, completeOnboarding } = useAuth();
   const { play, pause, current, isPlaying } = useAudioPlayer();
 
   const [recentTracks, setRecentTracks] = useState<GeneratedTrack[]>([]);
@@ -84,19 +92,12 @@ export default function DashboardPage() {
   const studioTools = [
     {
       title: 'AI Music Studio',
-      desc: 'Generate complete instrumental and vocal arrangements with ElevenLabs Music v2.',
+      desc: 'Unified songwriting & music studio: describe concepts, craft custom lyrics & sections, and compose tracks.',
       href: '/studio',
       icon: Music2,
-      badge: 'Vocal AI',
+      badge: 'Unified AI',
       color: 'from-plum-600 to-plum-800',
-    },
-    {
-      title: 'Custom Songwriter',
-      desc: 'Compose AI songs with structured verses, choruses, and custom lyrics.',
-      href: '/custom-song',
-      icon: Mic2,
-      badge: 'Lyrics',
-      color: 'from-champagne-500 to-plum-600',
+      modes: ['professional', 'intermediate', 'beginner'],
     },
     {
       title: 'Sound Effects Lab',
@@ -105,14 +106,52 @@ export default function DashboardPage() {
       icon: Volume2,
       badge: 'v3 Fast',
       color: 'from-plum-700 to-champagne-600',
+      modes: ['professional', 'intermediate'],
     },
     {
       title: 'Neural Stem Lab',
-      desc: 'Isolate Vocals, Drums, Bass, and Instruments with RoFormer separation.',
+      desc: 'Separate Vocals, Drums, Bass & Instruments via local Demucs or gateway.',
       href: '/stems',
       icon: Disc3,
-      badge: 'Neural AI',
+      badge: 'Stems',
       color: 'from-champagne-600 to-plum-700',
+      modes: ['professional', 'intermediate'],
+    },
+    {
+      title: 'Sonic Loop Lab',
+      desc: 'Multi-track audio mixing, timeline arrangement, pan/volume & WAV export.',
+      href: '/loop-lab',
+      icon: Layers,
+      badge: 'Mixer',
+      color: 'from-plum-600 to-indigo-700',
+      modes: ['intermediate', 'professional'],
+    },
+    {
+      title: 'Sonic Mastering Suite',
+      desc: 'Browser Web Audio DSP: EQ, dynamics, stereo imaging, noise cleanup, A/B & WAV export.',
+      href: '/mastering',
+      icon: SlidersHorizontal,
+      badge: 'DSP',
+      color: 'from-champagne-500 to-plum-600',
+      modes: ['professional', 'intermediate'],
+    },
+    {
+      title: 'Music Learning Hub',
+      desc: 'Chords, scales, YouTube video guides, university courses & saved progress.',
+      href: '/chords',
+      icon: BookOpen,
+      badge: 'Learn',
+      color: 'from-emerald-600 to-teal-700',
+      modes: ['beginner', 'intermediate', 'professional'],
+    },
+    {
+      title: 'Virtual Piano & Gesture Synth',
+      desc: 'OnlinePianist launch card + webcam hand-gesture & touch synth studio.',
+      href: '/instruments',
+      icon: Gamepad2,
+      badge: 'Play',
+      color: 'from-indigo-600 to-plum-700',
+      modes: ['beginner', 'intermediate'],
     },
     {
       title: 'Sonic Harmonium',
@@ -121,27 +160,75 @@ export default function DashboardPage() {
       icon: Piano,
       badge: 'Sargam',
       color: 'from-plum-800 to-plum-950',
+      modes: ['beginner', 'intermediate'],
     },
     {
-      title: 'SonicTune Tuner',
-      desc: 'Microphone pitch analyzer with cent precision and note deviation detection.',
+      title: 'SonicTune Tuner & Pitch Coach',
+      desc: 'Real-time microphone pitch detection, tuning & vocal contour training.',
       href: '/tuner',
       icon: Radio,
-      badge: 'Pitchy',
+      badge: 'Pitch',
       color: 'from-champagne-500 to-champagne-700',
+      modes: ['beginner', 'intermediate'],
+    },
+    {
+      title: 'Vocal Class Finder',
+      desc: 'Find genuine nearby singing classes, vocal coaches & music academies.',
+      href: '/vocal-classes',
+      icon: MapPin,
+      badge: 'Nearby',
+      color: 'from-sky-600 to-indigo-700',
+      modes: ['beginner', 'intermediate'],
+    },
+    {
+      title: 'Music Health & Vocal Care',
+      desc: 'Non-diagnostic vocal & hearing care tips, break timer & ENT/audiologist finder.',
+      href: '/health',
+      icon: HeartPulse,
+      badge: 'Care',
+      color: 'from-rose-600 to-plum-700',
+      modes: ['beginner', 'intermediate', 'professional'],
+    },
+    {
+      title: 'Wellbeing Companion',
+      desc: 'Multilingual mood-based song recommendations & non-clinical listening support.',
+      href: '/companion',
+      icon: HeartHandshake,
+      badge: 'Listen',
+      color: 'from-emerald-600 to-plum-700',
+      modes: ['beginner', 'intermediate', 'professional'],
     },
   ];
+
+  const prioritizedTools = [...studioTools].sort((a, b) => {
+    const aIdx = a.modes.indexOf(experienceLevel);
+    const bIdx = b.modes.indexOf(experienceLevel);
+    const aRank = aIdx === -1 ? 99 : aIdx;
+    const bRank = bIdx === -1 ? 99 : bIdx;
+    return aRank - bRank;
+  });
 
   return (
     <AppShell>
       <div className="space-y-8">
+        {!onboardingCompleted && (
+          <ExperienceModeOnboardingModal
+            currentLevel={experienceLevel}
+            onSelectComplete={completeOnboarding}
+          />
+        )}
+
         {/* Cinematic Welcome Hero */}
         <div className="relative rounded-3xl glass-panel-elevated p-6 sm:p-8 overflow-hidden">
-          <div className="relative z-10 max-w-2xl space-y-3">
-            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-champagne-400/15 border border-champagne-400/30 text-champagne-700 dark:text-champagne-300 text-xs font-bold">
-              <Sparkles className="w-3.5 h-3.5" />
-              SonicForge AI Studio Suite
-            </span>
+          <div className="relative z-10 max-w-3xl space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-champagne-400/15 border border-champagne-400/30 text-champagne-700 dark:text-champagne-300 text-xs font-bold">
+                <Sparkles className="w-3.5 h-3.5" />
+                SonicForge AI • Quantum_Neurons • VishwaNova 2.0
+              </span>
+
+              <ExperienceModeSelector value={experienceLevel} onChange={setExperienceLevel} compact />
+            </div>
 
             <h1 className="text-3xl sm:text-4xl font-extrabold tracking-tight text-charcoal-900 dark:text-white">
               Welcome, <span className="bg-gradient-to-r from-plum-600 via-champagne-500 to-plum-400 bg-clip-text text-transparent">{artistName}</span>
@@ -202,7 +289,7 @@ export default function DashboardPage() {
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {studioTools.map((tool) => {
+            {prioritizedTools.map((tool) => {
               const Icon = tool.icon;
               return (
                 <Link

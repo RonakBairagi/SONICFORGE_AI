@@ -1,4 +1,14 @@
 export type CreationMode = 'full_song' | 'instrumental' | 'structured';
+export type ExperienceLevel = 'beginner' | 'intermediate' | 'professional';
+
+export interface LearningBookmark {
+  id: string;
+  kind: 'video' | 'course' | 'topic';
+  title: string;
+  url?: string;
+  provider?: string;
+  savedAt: number;
+}
 
 export interface SongStructureChunk {
   section: string; // e.g. '[Intro]', '[Verse 1]', '[Chorus]', '[Bridge]', '[Outro]'
@@ -20,6 +30,10 @@ export interface UserProfile {
     autoPlayPreview?: boolean;
     defaultDurationSec?: number;
     preferredVoice?: string;
+    experienceLevel?: ExperienceLevel;
+    onboardingCompleted?: boolean;
+    exploredTopics?: string[];
+    learningBookmarks?: LearningBookmark[];
   };
 }
 

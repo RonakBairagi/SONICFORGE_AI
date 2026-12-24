@@ -1,0 +1,182 @@
+import { NextRequest, NextResponse } from 'next/server';
+
+export const dynamic = 'force-dynamic';
+
+export interface LearningVideoItem {
+  videoId: string;
+  title: string;
+  channelTitle: string;
+  description: string;
+  thumbnailUrl?: string;
+  duration?: string;
+  language?: string;
+  embeddable: boolean;
+  watchUrl: string;
+  publishedAt?: string;
+}
+
+function parseIsoDuration(iso?: string): string | undefined {
+  if (!iso) return undefined;
+  const match = iso.match(/PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?/);
+  if (!match) return undefined;
+  const h = Number(match[1] || 0);
+  const m = Number(match[2] || 0);
+  const s = Number(match[3] || 0);
+  if (h > 0) return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+export async function POST(req: NextRequest) {
+  try {
+    const body = (await req.json().catch(() => ({}))) as {
+      query?: string;
+      difficulty?: string;
+      language?: string;
+    };
+
+    const rawQuery = (body.query || '').trim();
+    if (!rawQuery) {
+      return NextResponse.json(
+        { success: false, error: 'Please enter a music learning topic to search.' },
+        { status: 400 }
+      );
+    }
+
+    const difficulty = (body.difficulty || '').trim();
+    const language = (body.language || '').trim();
+    const searchQuery = [rawQuery, difficulty && difficulty !== 'Any' ? difficulty : '', language && language !== 'Any' ? `${language} tutorial` : 'music tutorial']
+      .filter(Boolean)
+      .join(' ')
+      .trim();
+
+    const apiKey = (process.env.YOUTUBE_API_KEY || process.env.GOOGLE_YOUTUBE_API_KEY)?.trim();
+    const fallbackSearchUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(searchQuery)}`;
+
+    if (!apiKey) {
+      return NextResponse.json({
+        success: true,
+        apiConfigured: false,
+        provider: 'youtube_data_api_v3',
+        queryUsed: searchQuery,
+        videos: [] as LearningVideoItem[],
+        fallbackSearchUrl,
+        notice:
+          'YOUTUBE_API_KEY is not configured on the server yet, so inline video metadata could not be fetched. Use the official YouTube Search link below or configure YOUTUBE_API_KEY in .env.local / Vercel.',
+      });
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+
+    try {
+      const searchUrl = new URL('https://www.googleapis.com/youtube/v3/search');
+      searchUrl.searchParams.set('part', 'snippet');
+      searchUrl.searchParams.set('type', 'video');
+      searchUrl.searchParams.set('maxResults', '8');
+      searchUrl.searchParams.set('safeSearch', 'strict');
+      searchUrl.searchParams.set('q', searchQuery);
+      searchUrl.searchParams.set('key', apiKey);
+
+      const sRes = await fetch(searchUrl.toString(), { signal: controller.signal, cache: 'no-store' });
+      if (!sRes.ok) {
+        const errText = await sRes.text().catch(() => '');
+        return NextResponse.json(
+          {
+            success: false,
+            apiConfigured: true,
+            error: `YouTube API returned HTTP ${sRes.status}. ${errText.slice(0, 140)}`,
+            fallbackSearchUrl,
+          },
+          { status: sRes.status >= 400 && sRes.status < 500 ? sRes.status : 502 }
+        );
+      }
+
+      const sData = (await sRes.json()) as {
+        items?: Array<{ id?: { videoId?: string }; snippet?: Record<string, unknown> }>;
+      };
+
+      const videoIds = (sData.items || [])
+        .map((it) => it.id?.videoId)
+        .filter((id): id is string => Boolean(id));
+
+      if (videoIds.length === 0) {
+        return NextResponse.json({
+          success: true,
+          apiConfigured: true,
+          provider: 'youtube_data_api_v3',
+          queryUsed: searchQuery,
+          videos: [],
+          fallbackSearchUrl,
+        });
+      }
+
+      // Fetch real embeddable status & duration from official videos.list endpoint
+      const detailsUrl = new URL('https://www.googleapis.com/youtube/v3/videos');
+      detailsUrl.searchParams.set('part', 'snippet,contentDetails,status');
+      detailsUrl.searchParams.set('id', videoIds.join(','));
+      detailsUrl.searchParams.set('key', apiKey);
+
+      const dRes = await fetch(detailsUrl.toString(), { signal: controller.signal, cache: 'no-store' });
+      const dData = dRes.ok
+        ? ((await dRes.json()) as {
+            items?: Array<{
+              id?: string;
+              snippet?: {
+                title?: string;
+                channelTitle?: string;
+                description?: string;
+                publishedAt?: string;
+                defaultAudioLanguage?: string;
+                thumbnails?: { medium?: { url?: string }; high?: { url?: string } };
+              };
+              contentDetails?: { duration?: string; contentRating?: { ytRating?: string } };
+              status?: { embeddable?: boolean; privacyStatus?: string };
+            }>;
+          })
+        : { items: [] };
+
+      const videos: LearningVideoItem[] = (dData.items || [])
+        .filter((v) => v.id && v.status?.privacyStatus !== 'private')
+        .map((v) => {
+          const isAgeRestricted = v.contentDetails?.contentRating?.ytRating === 'ytAgeRestricted';
+          const canEmbed = Boolean(v.status?.embeddable) && !isAgeRestricted;
+          return {
+            videoId: v.id!,
+            title: v.snippet?.title || 'Untitled Video',
+            channelTitle: v.snippet?.channelTitle || 'Creator',
+            description: (v.snippet?.description || '').slice(0, 180),
+            thumbnailUrl: v.snippet?.thumbnails?.medium?.url || v.snippet?.thumbnails?.high?.url,
+            duration: parseIsoDuration(v.contentDetails?.duration),
+            language: v.snippet?.defaultAudioLanguage || undefined,
+            embeddable: canEmbed,
+            watchUrl: `https://www.youtube.com/watch?v=${encodeURIComponent(v.id!)}`,
+            publishedAt: v.snippet?.publishedAt,
+          };
+        });
+
+      return NextResponse.json({
+        success: true,
+        apiConfigured: true,
+        provider: 'youtube_data_api_v3',
+        queryUsed: searchQuery,
+        videos,
+        fallbackSearchUrl,
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch (err) {
+    const isAbort = err instanceof Error && err.name === 'AbortError';
+    return NextResponse.json(
+      {
+        success: false,
+        error: isAbort
+          ? 'YouTube search request timed out.'
+          : err instanceof Error
+            ? err.message
+            : 'Unable to query YouTube Data API right now.',
+      },
+      { status: isAbort ? 504 : 500 }
+    );
+  }
+}

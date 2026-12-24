@@ -107,6 +107,8 @@ export function applyPostRenderSafetiesToChannels(
     limiterEnabled: boolean;
     fadeInSec?: number;
     fadeOutSec?: number;
+    noiseGateEnabled?: boolean;
+    noiseGateThresholdDb?: number;
   }
 ): { peakBeforeNorm: number; peakAfterNorm: number; appliedNormGainDb: number } {
   if (channels.length === 0 || channels[0].length === 0) {
@@ -114,6 +116,29 @@ export function applyPostRenderSafetiesToChannels(
   }
 
   const len = channels[0].length;
+
+  // Optional smooth envelope noise gate (downward expander) for quiet background hiss
+  if (options.noiseGateEnabled) {
+    const threshLin = dbToLinear(Math.max(-70, Math.min(-25, options.noiseGateThresholdDb ?? -56)));
+    const floorGain = 0.18;
+    let envelope = 1.0;
+    const attackCoeff = Math.exp(-1 / Math.max(1, 0.005 * sampleRate));
+    const releaseCoeff = Math.exp(-1 / Math.max(1, 0.07 * sampleRate));
+
+    for (let i = 0; i < len; i++) {
+      let frameAbs = 0;
+      for (let ch = 0; ch < channels.length; ch++) {
+        const a = Math.abs(channels[ch][i]);
+        if (a > frameAbs) frameAbs = a;
+      }
+      const target = frameAbs >= threshLin ? 1.0 : floorGain;
+      const coeff = target > envelope ? attackCoeff : releaseCoeff;
+      envelope = envelope * coeff + target * (1 - coeff);
+      for (let ch = 0; ch < channels.length; ch++) {
+        channels[ch][i] *= envelope;
+      }
+    }
+  }
   const fadeInFrames = Math.min(len, Math.max(0, Math.round((options.fadeInSec || 0) * sampleRate)));
   const fadeOutFrames = Math.min(len, Math.max(0, Math.round((options.fadeOutSec || 0) * sampleRate)));
 
@@ -342,8 +367,15 @@ export function buildMasteringChain(
     };
   }
 
+  // 0. Optional Rumble High-Pass Filter before EQ
+  const highPassFilter = ctx.createBiquadFilter();
+  highPassFilter.type = 'highpass';
+  highPassFilter.frequency.value = s.noiseCleanup.enabled ? s.noiseCleanup.highPassHz : 15;
+  highPassFilter.Q.value = 0.707;
+
   // 1. 5-Band EQ Chain
-  inputNode.connect(lowEq);
+  inputNode.connect(highPassFilter);
+  highPassFilter.connect(lowEq);
   lowEq.connect(lowMidEq);
   lowMidEq.connect(midEq);
   midEq.connect(highMidEq);
@@ -537,6 +569,8 @@ export async function renderMasteredAudioBuffer(
     limiterEnabled: options.bypassAll ? false : s.loudness.limiterEnabled,
     fadeInSec: s.trim.fadeInSec,
     fadeOutSec: s.trim.fadeOutSec,
+    noiseGateEnabled: !options.bypassAll && s.noiseCleanup.enabled,
+    noiseGateThresholdDb: s.noiseCleanup.gateThresholdDb,
   });
 
   const metrics = analyzeAudioBufferMetrics(renderedBuffer);

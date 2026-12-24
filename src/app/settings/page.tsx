@@ -31,9 +31,11 @@ import {
   getUserProjects,
 } from '@/lib/firestore-service';
 import { SUPPORT_CONFIG } from '@/lib/support-config';
+import { ExperienceModeSelector } from '@/components/onboarding/ExperienceModeOnboarding';
+import type { ExperienceLevel } from '@/types';
 
 export default function SettingsPage() {
-  const { user, profile, logout, refreshProfile } = useAuth();
+  const { user, profile, logout, refreshProfile, experienceLevel, setExperienceLevel } = useAuth();
   const { success, error, warning } = useToast();
   const { theme, toggleTheme } = useTheme();
 
@@ -132,6 +134,25 @@ export default function SettingsPage() {
             </span>
             <p className="text-2xl font-bold font-mono text-emerald-600 dark:text-emerald-400 mt-1">{stats.projects}</p>
           </div>
+        </div>
+
+        {/* Experience Level Mode Selector */}
+        <div className="p-6 rounded-3xl bg-white/80 dark:bg-midnight-900/80 border border-slate-200 dark:border-studio-border/70 backdrop-blur-xl shadow-xl space-y-4">
+          <div>
+            <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+              Workspace Experience Mode
+            </h2>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+              Personalises navigation order and recommended starter tools for Beginner, Intermediate, or Professional workflows.
+            </p>
+          </div>
+          <ExperienceModeSelector
+            value={experienceLevel}
+            onChange={async (lvl: ExperienceLevel) => {
+              await setExperienceLevel(lvl);
+              success('Mode Updated', `Switched SonicForge workspace layout to ${lvl} mode.`);
+            }}
+          />
         </div>
 
         {/* Visual Appearance & Theme Controls */}

@@ -15,6 +15,7 @@ import {
   ArrowRight,
 } from 'lucide-react';
 import { AppShell } from '@/components/layout/AppShell';
+import { MusicLearningHubSections } from '@/components/learning/MusicLearningHubSections';
 import * as Tone from 'tone';
 import {
   NOTE_NAMES,
@@ -163,13 +164,13 @@ export default function ChordsPage() {
           <div>
             <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-studio-violet/10 dark:bg-purple-500/10 border border-studio-violet/20 dark:border-purple-500/20 text-studio-violet dark:text-purple-300 text-xs font-bold uppercase tracking-wider mb-2">
               <BookOpen className="w-3.5 h-3.5" />
-              Music Theory &amp; Harmony
+              Music Learning Hub
             </div>
             <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white">
-              Chord &amp; Scale Explorer
+              Music Learning Hub &amp; Chord Explorer
             </h1>
             <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
-              Explore diatonic modes, Indian Thaats, Sargam mappings, chord progressions, and download Standard MIDI files.
+              Explore chords, Indian Thaats, Sargam mappings &amp; MIDI export alongside educational YouTube guides, musicology courses, and saved progress.
             </p>
           </div>
 
@@ -383,6 +384,9 @@ export default function ChordsPage() {
             </div>
           </div>
         )}
+
+        {/* Expanded Music Learning Hub Sections (Search, YouTube Guides, Courses & Bookmarks) */}
+        <MusicLearningHubSections />
       </div>
     </AppShell>
   );

@@ -498,16 +498,8 @@ export default function MusicStudioPage() {
                 }`}
               >
                 <ListMusic className="w-3.5 h-3.5 text-purple-300" />
-                <span>Custom Song Structure</span>
+                <span>Custom Songwriter &amp; Structure</span>
               </button>
-
-              <a
-                href="/custom-song"
-                className="px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 bg-purple-600/30 hover:bg-purple-600/50 text-purple-200 border border-purple-400/30"
-              >
-                <FileText className="w-3.5 h-3.5 text-purple-300" />
-                <span>Open Dedicated Custom Song Studio &rarr;</span>
-              </a>
             </div>
           </div>
         </div>

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import {
@@ -13,9 +13,7 @@ import {
   Settings,
   Activity,
   LayoutDashboard,
-  LogOut,
   Sparkles,
-  Mic2,
   Radio,
   Piano,
   Layers,
@@ -28,12 +26,16 @@ import {
   Moon,
   HeartHandshake,
   Cpu,
+  MapPin,
+  HeartPulse,
+  Gamepad2,
 } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { useTheme } from '@/context/ThemeContext';
-import { SUPPORT_CONFIG } from '@/lib/support-config';
+import type { ExperienceLevel } from '@/types';
 
 export interface NavGroup {
+  id: 'overview' | 'production' | 'learning' | 'care' | 'library' | 'assistance';
   title: string;
   items: {
     name: string;
@@ -45,30 +47,47 @@ export interface NavGroup {
 
 export const NAV_GROUPS: NavGroup[] = [
   {
-    title: 'Workspace',
+    id: 'overview',
+    title: 'Home & Listening',
     items: [
       { name: 'Dashboard', href: '/dashboard', icon: LayoutDashboard },
-      { name: 'AI Music Studio', href: '/studio', icon: Music2, badge: 'Pro' },
-      { name: 'Custom Songwriter', href: '/custom-song', icon: Mic2, badge: 'Lyrics' },
+      { name: 'Wellbeing Companion', href: '/companion', icon: HeartHandshake, badge: 'Listen' },
+      { name: 'SonicPod Companion', href: '/sonicpod', icon: Cpu, badge: 'Pod' },
+    ],
+  },
+  {
+    id: 'production',
+    title: 'Creative & Audio Studio',
+    items: [
+      { name: 'AI Music Studio', href: '/studio', icon: Music2, badge: 'Songs' },
       { name: 'Sound Effects Studio', href: '/sfx', icon: Volume2 },
-      { name: 'Neural Stem Lab', href: '/stems', icon: Disc3, badge: 'AI' },
+      { name: 'Neural Stem Lab', href: '/stems', icon: Disc3, badge: 'Stems' },
       { name: 'Sonic Loop Lab', href: '/loop-lab', icon: Layers, badge: 'Mixer' },
       { name: 'Sonic Mastering Suite', href: '/mastering', icon: SlidersHorizontal, badge: 'DSP' },
-      { name: 'Wellbeing Companion', href: '/companion', icon: HeartHandshake, badge: 'New' },
-      { name: 'SonicPod Simulator', href: '/sonicpod', icon: Cpu, badge: 'Concept' },
     ],
   },
   {
-    title: 'Music Tools',
+    id: 'learning',
+    title: 'Music Learning & Instruments',
     items: [
-      { name: 'SonicTune Tuner', href: '/tuner', icon: Radio, badge: 'Pitch' },
+      { name: 'Music Learning Hub', href: '/chords', icon: BookOpen, badge: 'Hub' },
+      { name: 'Virtual Piano & Gesture Synth', href: '/instruments', icon: Gamepad2, badge: 'Play' },
       { name: 'Sonic Harmonium', href: '/harmonium', icon: Piano, badge: 'Sargam' },
+      { name: 'SonicTune Tuner', href: '/tuner', icon: Radio, badge: 'Pitch' },
       { name: 'Rhythm & Practice', href: '/practice', icon: Activity, badge: 'Taal' },
       { name: 'Vocal Pitch Coach', href: '/vocal-coach', icon: Sparkles, badge: 'Live' },
-      { name: 'Chord & Scale Explorer', href: '/chords', icon: BookOpen },
     ],
   },
   {
+    id: 'care',
+    title: 'Classes & Vocal Health',
+    items: [
+      { name: 'Vocal Class Finder', href: '/vocal-classes', icon: MapPin, badge: 'Nearby' },
+      { name: 'Music Health & Vocal Care', href: '/health', icon: HeartPulse, badge: 'Care' },
+    ],
+  },
+  {
+    id: 'library',
     title: 'Library',
     items: [
       { name: 'Projects Vault', href: '/projects', icon: FolderKanban },
@@ -76,6 +95,7 @@ export const NAV_GROUPS: NavGroup[] = [
     ],
   },
   {
+    id: 'assistance',
     title: 'Assistance & System',
     items: [
       { name: 'Sonic Assistant', href: '/assistant', icon: BotMessageSquare, badge: 'Voice' },
@@ -88,13 +108,24 @@ export const NAV_GROUPS: NavGroup[] = [
 // Flat export for Navbar breadcrumbs
 export const NAV_ITEMS = NAV_GROUPS.flatMap((g) => g.items);
 
+const GROUP_ORDER_BY_MODE: Record<ExperienceLevel, NavGroup['id'][]> = {
+  beginner: ['overview', 'learning', 'care', 'production', 'library', 'assistance'],
+  intermediate: ['overview', 'learning', 'production', 'care', 'library', 'assistance'],
+  professional: ['overview', 'production', 'library', 'learning', 'care', 'assistance'],
+};
+
 export function Sidebar({ className = '' }: { className?: string }) {
   const pathname = usePathname();
-  const { user, profile, logout } = useAuth();
+  const { user, profile, experienceLevel } = useAuth();
   const { theme, toggleTheme } = useTheme();
   const [collapsed, setCollapsed] = useState(false);
 
   const artistName = profile?.displayName || user?.email?.split('@')[0] || 'Studio Artist';
+
+  const orderedGroups = useMemo(() => {
+    const order = GROUP_ORDER_BY_MODE[experienceLevel] || GROUP_ORDER_BY_MODE.beginner;
+    return [...NAV_GROUPS].sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
+  }, [experienceLevel]);
 
   return (
     <aside
@@ -122,14 +153,13 @@ export function Sidebar({ className = '' }: { className?: string }) {
                     AI
                   </span>
                 </div>
-                <span className="text-[10px] text-muted font-medium tracking-wide">
-                  Music & Sound Studio
+                <span className="text-[10px] text-muted font-medium tracking-wide capitalize">
+                  {experienceLevel} Mode
                 </span>
               </div>
             )}
           </Link>
 
-          {/* Collapse / Expand Toggle */}
           <button
             onClick={() => setCollapsed(!collapsed)}
             className="p-1.5 rounded-lg text-slate-400 hover:text-charcoal-900 dark:hover:text-white hover:bg-cream-100 dark:hover:bg-charcoal-800 transition-colors"
@@ -140,9 +170,9 @@ export function Sidebar({ className = '' }: { className?: string }) {
           </button>
         </div>
 
-        {/* Scrollable Navigation Groups */}
+        {/* Scrollable Navigation Groups (Ordered cleanly by Experience Mode) */}
         <nav className="p-3 space-y-5 overflow-y-auto flex-1 custom-scrollbar">
-          {NAV_GROUPS.map((group) => (
+          {orderedGroups.map((group) => (
             <div key={group.title} className="space-y-1">
               {!collapsed && (
                 <div className="px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-muted/70">
@@ -180,7 +210,6 @@ export function Sidebar({ className = '' }: { className?: string }) {
                       </span>
                     )}
 
-                    {/* Active highlight glow marker */}
                     {isActive && (
                       <div className="absolute left-0 top-1.5 bottom-1.5 w-1 bg-gradient-to-b from-champagne-400 to-plum-500 rounded-r-full shadow-md shadow-champagne-400/50" />
                     )}

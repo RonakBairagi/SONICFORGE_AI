@@ -55,21 +55,24 @@ export default function LandingPage() {
             </div>
           </Link>
 
-          <nav className="hidden md:flex items-center gap-6 text-xs font-semibold text-slate-600 dark:text-slate-400">
+          <nav className="hidden md:flex items-center gap-5 text-xs font-semibold text-slate-600 dark:text-slate-400">
             <Link href="/studio" className="hover:text-studio-blue dark:hover:text-cyan-300 transition-colors">
-              Music &amp; Vocal Studio
+              Music Studio
             </Link>
-            <Link href="/sfx" className="hover:text-studio-blue dark:hover:text-cyan-300 transition-colors">
-              SFX Studio
+            <Link href="/chords" className="hover:text-studio-blue dark:hover:text-cyan-300 transition-colors">
+              Learning Hub
             </Link>
-            <Link href="/assistant" className="hover:text-studio-blue dark:hover:text-cyan-300 transition-colors">
-              Sonic Assistant
+            <Link href="/instruments" className="hover:text-studio-blue dark:hover:text-cyan-300 transition-colors">
+              Instruments
             </Link>
-            <Link href="/diagnostics" className="hover:text-studio-blue dark:hover:text-cyan-300 transition-colors">
-              Diagnostics
+            <Link href="/vocal-classes" className="hover:text-studio-blue dark:hover:text-cyan-300 transition-colors">
+              Vocal Classes
             </Link>
-            <Link href="/support" className="hover:text-studio-blue dark:hover:text-cyan-300 transition-colors">
-              Support
+            <Link href="/health" className="hover:text-studio-blue dark:hover:text-cyan-300 transition-colors">
+              Music Health
+            </Link>
+            <Link href="/companion" className="hover:text-studio-blue dark:hover:text-cyan-300 transition-colors">
+              Wellbeing
             </Link>
           </nav>
 
