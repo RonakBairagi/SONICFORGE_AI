@@ -30,12 +30,14 @@ export interface LocalSearchResponse {
   ok: boolean;
   providerUsed: 'Google Places' | 'OpenStreetMap';
   resolvedLocationLabel?: string;
+  resolvedCenter?: { lat: number; lon: number };
   results: LocalPlaceResult[];
   notice?: string;
   error?: string;
 }
 
 const GEO_CACHE = new Map<string, { expiresAt: number; lat: number; lon: number; label: string }>();
+const OVERPASS_CACHE = new Map<string, { expiresAt: number; results: LocalPlaceResult[] }>();
 
 function haversineKm(lat1: number, lon1: number, lat2: number, lon2: number): number {
   const toRad = (d: number) => (d * Math.PI) / 180;
@@ -102,7 +104,16 @@ export async function geocodeLocationText(locationText: string): Promise<{
     6500
   );
 
-  const first = res.ok && Array.isArray(res.data) ? res.data[0] : undefined;
+  if (res.status === 429) {
+    throw new Error(
+      'OpenStreetMap Nominatim rate limit reached temporarily. Please wait a few seconds and try again.'
+    );
+  }
+  if (!res.ok) {
+    throw new Error(`Geocoding service unavailable (HTTP ${res.status}). Please retry.`);
+  }
+
+  const first = Array.isArray(res.data) ? res.data[0] : undefined;
   if (!first?.lat || !first?.lon) return null;
 
   const parsed = {
@@ -209,7 +220,7 @@ async function searchWithOverpass(params: {
   radiusMeters: number;
   overpassFilterBlock: string;
   categoryLabel: string;
-}): Promise<LocalPlaceResult[]> {
+}): Promise<{ ok: boolean; results: LocalPlaceResult[]; rateLimited?: boolean }> {
   const query = `
 [out:json][timeout:8];
 (
@@ -217,6 +228,12 @@ async function searchWithOverpass(params: {
 );
 out center 20;
 `;
+
+  const cacheKey = `${params.lat.toFixed(3)}:${params.lon.toFixed(3)}:${params.categoryLabel}:${params.overpassFilterBlock.trim()}`;
+  const cached = OVERPASS_CACHE.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return { ok: true, results: cached.results };
+  }
 
   const res = await fetchJsonTimeout<{
     elements?: Array<{
@@ -240,7 +257,8 @@ out center 20;
     9000
   );
 
-  if (!res.ok || !res.data?.elements) return [];
+  if (res.status === 429) return { ok: false, results: [], rateLimited: true };
+  if (!res.ok || !res.data?.elements) return { ok: false, results: [] };
 
   const seen = new Set<string>();
   const results: LocalPlaceResult[] = [];
@@ -298,7 +316,9 @@ out center 20;
     });
   }
 
-  return results.sort((a, b) => (a.distanceKm ?? 999) - (b.distanceKm ?? 999));
+  const sorted = results.sort((a, b) => (a.distanceKm ?? 999) - (b.distanceKm ?? 999));
+  OVERPASS_CACHE.set(cacheKey, { expiresAt: Date.now() + 5 * 60 * 1000, results: sorted });
+  return { ok: true, results: sorted };
 }
 
 export async function findNearbyPlaces(input: {
@@ -323,7 +343,18 @@ export async function findNearbyPlaces(input: {
       };
     }
 
-    const geo = await geocodeLocationText(input.locationText.trim());
+    let geo: { lat: number; lon: number; label: string } | null = null;
+    try {
+      geo = await geocodeLocationText(input.locationText.trim());
+    } catch (geoErr) {
+      return {
+        ok: false,
+        providerUsed: 'OpenStreetMap',
+        results: [],
+        error: geoErr instanceof Error ? geoErr.message : 'Location lookup failed. Please retry.',
+      };
+    }
+
     if (!geo) {
       return {
         ok: false,
@@ -336,6 +367,8 @@ export async function findNearbyPlaces(input: {
     lon = geo.lon;
     resolvedLocationLabel = geo.label;
   }
+
+  const resolvedCenter = { lat, lon };
 
   const googleKey = process.env.GOOGLE_PLACES_API_KEY?.trim();
   if (googleKey) {
@@ -354,13 +387,14 @@ export async function findNearbyPlaces(input: {
         ok: true,
         providerUsed: 'Google Places',
         resolvedLocationLabel,
+        resolvedCenter,
         results: gpResults,
       };
     }
   }
 
   const around = `(around:12000,${lat},${lon})`;
-  const osmResults = await searchWithOverpass({
+  const osmQuery = await searchWithOverpass({
     lat,
     lon,
     radiusMeters: 12000,
@@ -368,13 +402,27 @@ export async function findNearbyPlaces(input: {
     categoryLabel: input.categoryLabel,
   });
 
+  if (!osmQuery.ok) {
+    return {
+      ok: false,
+      providerUsed: 'OpenStreetMap',
+      resolvedLocationLabel,
+      resolvedCenter,
+      results: [],
+      error: osmQuery.rateLimited
+        ? 'OpenStreetMap place search is temporarily rate-limited. Wait a few seconds and click Retry.'
+        : 'Unable to reach OpenStreetMap Overpass directory right now. Please try again.',
+    };
+  }
+
   return {
     ok: true,
     providerUsed: 'OpenStreetMap',
     resolvedLocationLabel,
-    results: osmResults,
+    resolvedCenter,
+    results: osmQuery.results,
     notice: googleKey
-      ? 'Google Places returned no direct match; showing OpenStreetMap community results.'
-      : 'Powered by OpenStreetMap (free open directory). Add optional GOOGLE_PLACES_API_KEY server-side for live Google Places ratings, hours & verified phone coverage.',
+      ? 'Server Google Places returned no direct match; showing OpenStreetMap community directory results.'
+      : 'Powered by OpenStreetMap Nominatim & Overpass (free open directory; community coverage varies by neighbourhood and does not include unverified user reviews).',
   };
 }

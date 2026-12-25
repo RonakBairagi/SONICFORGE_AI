@@ -13,7 +13,7 @@ export const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
 
 export const GEMINI_FREE_TIER_FALLBACKS = [
   'gemini-3.5-flash-lite',
-  'gemini-2.5-flash-lite',
+  'gemini-3.6-flash',
   'gemini-3.8-flash',
   'gemini-helium',
 ] as const;

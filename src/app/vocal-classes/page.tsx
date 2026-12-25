@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import {
   MapPin,
   Search,
@@ -14,14 +14,11 @@ import {
   AlertCircle,
   Music2,
   Sparkles,
+  RotateCcw,
 } from 'lucide-react';
 import { AppShell } from '@/components/layout/AppShell';
 import type { LocalPlaceResult } from '@/lib/places/local-discovery';
-import {
-  fetchBrowserMapsConfig,
-  InteractivePlacesMap,
-  searchGooglePlacesInBrowser,
-} from '@/components/maps/InteractivePlacesMap';
+import { LeafletPlacesMap } from '@/components/maps/LeafletPlacesMap';
 
 const PREFERENCES = [
   { id: 'all', label: 'All Singing & Music Academies' },
@@ -31,14 +28,6 @@ const PREFERENCES = [
   { id: 'coaching', label: 'Vocal Coaching' },
 ];
 
-const PREFERENCE_QUERIES: Record<string, string> = {
-  all: 'singing classes and music academy',
-  beginner: 'beginner singing lessons vocal academy',
-  classical: 'Indian classical vocal training music school',
-  contemporary: 'contemporary singing vocal coach',
-  coaching: 'vocal coach voice training',
-};
-
 export default function VocalClassFinderPage() {
   const [locationInput, setLocationInput] = useState('');
   const [preference, setPreference] = useState('all');
@@ -46,7 +35,8 @@ export default function VocalClassFinderPage() {
   const [assistLoading, setAssistLoading] = useState(false);
   const [assistNote, setAssistNote] = useState<string | null>(null);
 
-  const [browserMapsKey, setBrowserMapsKey] = useState<string | null>(null);
+  const [resolvedCenter, setResolvedCenter] = useState<{ lat: number; lon: number } | null>(null);
+  const [lastSearchPayload, setLastSearchPayload] = useState<{ location?: string; lat?: number; lon?: number } | null>(null);
   const [selectedPlaceId, setSelectedPlaceId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -56,52 +46,22 @@ export default function VocalClassFinderPage() {
   const [results, setResults] = useState<LocalPlaceResult[]>([]);
   const [hasSearched, setHasSearched] = useState(false);
 
-  useEffect(() => {
-    fetchBrowserMapsConfig().then((cfg) => {
-      setBrowserMapsKey(cfg.browserApiKey);
-    });
-  }, []);
-
   const runSearch = async (payload: {
     location?: string;
     lat?: number;
     lon?: number;
     prefOverride?: string;
-    customGoogleQuery?: string;
   }) => {
+    if (loading) return;
     const activePref = payload.prefOverride || preference;
     setLoading(true);
     setErrorMsg(null);
     setNotice(null);
     setSelectedPlaceId(null);
+    setLastSearchPayload({ location: payload.location, lat: payload.lat, lon: payload.lon });
     setHasSearched(true);
 
     try {
-      // 1. If GOOGLE_MAPS_BROWSER_KEY is configured, try browser Google Places JS API first
-      if (browserMapsKey) {
-        const textQuery =
-          payload.customGoogleQuery ||
-          (payload.location?.trim()
-            ? `${PREFERENCE_QUERIES[activePref] || PREFERENCE_QUERIES.all} in ${payload.location.trim()}`
-            : PREFERENCE_QUERIES[activePref] || PREFERENCE_QUERIES.all);
-
-        const gRes = await searchGooglePlacesInBrowser({
-          apiKey: browserMapsKey,
-          textQuery,
-          lat: payload.lat,
-          lon: payload.lon,
-          categoryLabel: 'Vocal / Music Academy',
-        });
-
-        if (gRes && gRes.results.length > 0) {
-          setResults(gRes.results);
-          setProviderUsed('Google Places');
-          setResolvedLocation(payload.location?.trim() || 'Shared Coordinates');
-          return;
-        }
-      }
-
-      // 2. Fallback to server-side Google Places (if GOOGLE_PLACES_API_KEY) or OpenStreetMap
       const res = await fetch('/api/places/vocal-classes', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -119,6 +79,7 @@ export default function VocalClassFinderPage() {
       setResults(Array.isArray(data.results) ? data.results : []);
       setProviderUsed(data.providerUsed || 'OpenStreetMap');
       setResolvedLocation(data.resolvedLocationLabel || null);
+      setResolvedCenter(data.resolvedCenter || null);
       if (data.notice) setNotice(data.notice);
     } catch (err) {
       setResults([]);
@@ -154,9 +115,6 @@ export default function VocalClassFinderPage() {
           await runSearch({
             location: nextLoc,
             prefOverride: nextPref,
-            customGoogleQuery: data.googlePlacesQuery
-              ? `${data.googlePlacesQuery} in ${nextLoc}`
-              : undefined,
           });
         }
       }
@@ -310,17 +268,30 @@ export default function VocalClassFinderPage() {
           )}
 
           {errorMsg && (
-            <div className="p-3.5 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-600 dark:text-rose-300 flex items-start gap-2">
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>{errorMsg}</span>
+            <div className="p-3.5 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-600 dark:text-rose-300 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{errorMsg}</span>
+              </div>
+              {lastSearchPayload && (
+                <button
+                  type="button"
+                  onClick={() => runSearch(lastSearchPayload)}
+                  className="px-3 py-1 rounded-lg bg-rose-600 text-white font-bold inline-flex items-center gap-1 text-[11px]"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>Retry</span>
+                </button>
+              )}
             </div>
           )}
         </div>
 
-        {/* Embedded Google Map */}
-        <InteractivePlacesMap
-          apiKey={browserMapsKey}
+        {/* Embedded Leaflet + OpenStreetMap */}
+        <LeafletPlacesMap
+          title="Vocal Classes & Academies Map"
           places={results}
+          center={resolvedCenter}
           selectedId={selectedPlaceId}
           onSelectPlace={setSelectedPlaceId}
         />
@@ -338,12 +309,12 @@ export default function VocalClassFinderPage() {
               No listed singing classes found within 12 km of that point
             </p>
             <p className="text-xs text-muted max-w-md mx-auto">
-              Directory coverage varies by area. Try searching your broader city name or enabling Places API (New) on your Google Maps key.
+              OpenStreetMap community directory coverage varies by neighbourhood. Try entering your broader metropolitan city name.
             </p>
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {results.map((item) => {
+            {results.map((item, idx) => {
               const isSelected = selectedPlaceId === item.id;
               return (
                 <div
@@ -357,6 +328,9 @@ export default function VocalClassFinderPage() {
                     <div className="flex items-start justify-between gap-2">
                       <div>
                         <h2 className="text-sm font-extrabold text-charcoal-900 dark:text-white">
+                          <span className="text-champagne-600 dark:text-champagne-400 mr-1.5">
+                            #{idx + 1}
+                          </span>
                           {item.name}
                         </h2>
                         <p className="text-[11px] font-semibold text-champagne-600 dark:text-champagne-300 capitalize">
@@ -376,7 +350,7 @@ export default function VocalClassFinderPage() {
                       </span>
                     </p>
 
-                    {typeof item.rating === 'number' && (
+                    {typeof item.rating === 'number' ? (
                       <p className="text-xs font-bold text-amber-500 flex items-center gap-1">
                         <Star className="w-3.5 h-3.5 fill-amber-400" />
                         <span>
@@ -384,6 +358,10 @@ export default function VocalClassFinderPage() {
                           {item.reviewCount ? ` (${item.reviewCount} reviews)` : ''} •{' '}
                           {item.ratingSource}
                         </span>
+                      </p>
+                    ) : (
+                      <p className="text-[11px] text-muted italic">
+                        Directory listing only — verified user ratings unavailable
                       </p>
                     )}
 
@@ -394,12 +372,17 @@ export default function VocalClassFinderPage() {
                       </p>
                     )}
 
-                    {item.phone && (
+                    {item.phone ? (
                       <p className="text-[11px] text-muted flex items-center gap-1.5">
                         <Phone className="w-3.5 h-3.5 shrink-0" />
                         <a href={`tel:${item.phone}`} className="hover:underline font-mono">
                           {item.phone}
                         </a>
+                      </p>
+                    ) : (
+                      <p className="text-[11px] text-muted italic flex items-center gap-1.5">
+                        <Phone className="w-3.5 h-3.5 shrink-0 opacity-50" />
+                        <span>Phone number unavailable from source</span>
                       </p>
                     )}
                   </div>

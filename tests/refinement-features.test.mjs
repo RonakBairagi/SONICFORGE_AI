@@ -13,6 +13,11 @@ const {
   GEMINI_FREE_TIER_FALLBACKS,
   getConfiguredGeminiModel,
 } = importProjectTs('src/lib/gemini.ts');
+const {
+  buildFallbackIntent,
+  isSafeHttpUrl,
+  VERIFIED_STARTER_DIRECTORY,
+} = importProjectTs('src/lib/courses/course-discovery.ts');
 
 describe('Experience Selection, Dashboard Catalog & Gemini Config', () => {
   it('displays Advanced for professional internal mode without changing stored enum', () => {
@@ -43,17 +48,37 @@ describe('Experience Selection, Dashboard Catalog & Gemini Config', () => {
   it('defaults Gemini model to verified free-tier model and respects GEMINI_MODEL env var', () => {
     assert.equal(DEFAULT_GEMINI_MODEL, 'gemini-3.5-flash-lite');
     assert.ok(GEMINI_FREE_TIER_FALLBACKS.includes('gemini-3.5-flash-lite'));
-    assert.ok(GEMINI_FREE_TIER_FALLBACKS.includes('gemini-2.5-flash-lite'));
+    assert.ok(GEMINI_FREE_TIER_FALLBACKS.includes('gemini-3.6-flash'));
 
     const prev = process.env.GEMINI_MODEL;
     try {
       delete process.env.GEMINI_MODEL;
       assert.equal(getConfiguredGeminiModel(), 'gemini-3.5-flash-lite');
-      process.env.GEMINI_MODEL = 'gemini-2.5-flash-lite';
-      assert.equal(getConfiguredGeminiModel(), 'gemini-2.5-flash-lite');
+      process.env.GEMINI_MODEL = 'gemini-3.8-flash';
+      assert.equal(getConfiguredGeminiModel(), 'gemini-3.8-flash');
     } finally {
       if (prev === undefined) delete process.env.GEMINI_MODEL;
       else process.env.GEMINI_MODEL = prev;
+    }
+  });
+
+  it('interprets diverse music course intents cleanly and validates starter fallback safety', () => {
+    const harmoniumIntent = buildFallbackIntent('Beginner harmonium courses in India', 'Any', 'Any');
+    assert.equal(harmoniumIntent.level, 'Beginner');
+    assert.equal(harmoniumIntent.location, 'India');
+    assert.equal(harmoniumIntent.shouldSearchLocalAcademies, true);
+
+    const onlineIntent = buildFallbackIntent('Online musicology courses from universities', 'Any', 'Online');
+    assert.equal(onlineIntent.deliveryIntent, 'Online');
+    assert.equal(onlineIntent.shouldSearchAcademic, true);
+
+    assert.equal(isSafeHttpUrl('https://ocw.mit.edu/courses/'), true);
+    assert.equal(isSafeHttpUrl('javascript:alert(1)'), false);
+
+    assert.ok(VERIFIED_STARTER_DIRECTORY.length > 0);
+    for (const item of VERIFIED_STARTER_DIRECTORY) {
+      assert.equal(item.originType, 'starter_fallback');
+      assert.equal(isSafeHttpUrl(item.officialUrl), true);
     }
   });
 });

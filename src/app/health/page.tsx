@@ -25,17 +25,13 @@ import {
 import { AppShell } from '@/components/layout/AppShell';
 import type { LocalPlaceResult } from '@/lib/places/local-discovery';
 import { formatTime } from '@/lib/utils';
-import {
-  fetchBrowserMapsConfig,
-  InteractivePlacesMap,
-  searchGooglePlacesInBrowser,
-} from '@/components/maps/InteractivePlacesMap';
+import { LeafletPlacesMap } from '@/components/maps/LeafletPlacesMap';
 
 const SPECIALTY_OPTIONS = [
-  { id: 'all', label: 'All ENT, Audiology & Voice Specialists', query: 'ENT specialist audiologist speech therapist' },
-  { id: 'ent', label: 'ENT Specialists (Otolaryngologists)', query: 'ENT specialist otolaryngologist doctor' },
-  { id: 'audiologist', label: 'Audiologists & Hearing Care', query: 'audiologist hearing clinic' },
-  { id: 'speech', label: 'Speech & Voice Therapists', query: 'speech language pathologist voice therapist' },
+  { id: 'all', label: 'All ENT, Audiology & Voice Specialists' },
+  { id: 'ent', label: 'ENT Specialists (Otolaryngologists)' },
+  { id: 'audiologist', label: 'Audiologists & Hearing Care' },
+  { id: 'speech', label: 'Speech & Voice Therapists' },
 ];
 
 export default function MusicHealthPage() {
@@ -53,7 +49,8 @@ export default function MusicHealthPage() {
   const [healthMeta, setHealthMeta] = useState<string | null>(null);
 
   // Specialist Finder State
-  const [browserMapsKey, setBrowserMapsKey] = useState<string | null>(null);
+  const [resolvedCenter, setResolvedCenter] = useState<{ lat: number; lon: number } | null>(null);
+  const [lastSearchPayload, setLastSearchPayload] = useState<{ location?: string; lat?: number; lon?: number } | null>(null);
   const [selectedDocId, setSelectedDocId] = useState<string | null>(null);
   const [locationInput, setLocationInput] = useState('');
   const [specialty, setSpecialty] = useState('all');
@@ -63,12 +60,6 @@ export default function MusicHealthPage() {
   const [providerUsed, setProviderUsed] = useState<string | null>(null);
   const [results, setResults] = useState<LocalPlaceResult[]>([]);
   const [hasSearched, setHasSearched] = useState(false);
-
-  useEffect(() => {
-    fetchBrowserMapsConfig().then((cfg) => {
-      setBrowserMapsKey(cfg.browserApiKey);
-    });
-  }, []);
 
   useEffect(() => {
     if (!timerRunning) return;
@@ -126,35 +117,15 @@ export default function MusicHealthPage() {
   };
 
   const runSpecialistSearch = async (payload: { location?: string; lat?: number; lon?: number }) => {
+    if (loading) return;
     setLoading(true);
     setErrorMsg(null);
     setNotice(null);
     setSelectedDocId(null);
+    setLastSearchPayload(payload);
     setHasSearched(true);
 
     try {
-      const specMeta = SPECIALTY_OPTIONS.find((s) => s.id === specialty) || SPECIALTY_OPTIONS[0];
-
-      // 1. Try browser Google Places JS API if GOOGLE_MAPS_BROWSER_KEY is present
-      if (browserMapsKey) {
-        const textQuery = payload.location?.trim()
-          ? `${specMeta.query} in ${payload.location.trim()}`
-          : specMeta.query;
-        const gRes = await searchGooglePlacesInBrowser({
-          apiKey: browserMapsKey,
-          textQuery,
-          lat: payload.lat,
-          lon: payload.lon,
-          categoryLabel: specMeta.label,
-        });
-        if (gRes && gRes.results.length > 0) {
-          setResults(gRes.results);
-          setProviderUsed('Google Places');
-          return;
-        }
-      }
-
-      // 2. Fallback to server-side Places / OpenStreetMap
       const res = await fetch('/api/places/specialists', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -169,6 +140,7 @@ export default function MusicHealthPage() {
       }
       setResults(Array.isArray(data.results) ? data.results : []);
       setProviderUsed(data.providerUsed || 'OpenStreetMap');
+      setResolvedCenter(data.resolvedCenter || null);
       if (data.notice) setNotice(data.notice);
     } catch (err) {
       setResults([]);
@@ -442,9 +414,21 @@ export default function MusicHealthPage() {
           )}
 
           {errorMsg && (
-            <div className="p-3.5 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-600 dark:text-rose-300 flex items-center gap-2">
-              <AlertCircle className="w-4 h-4 shrink-0" />
-              <span>{errorMsg}</span>
+            <div className="p-3.5 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-600 dark:text-rose-300 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{errorMsg}</span>
+              </div>
+              {lastSearchPayload && (
+                <button
+                  type="button"
+                  onClick={() => runSpecialistSearch(lastSearchPayload)}
+                  className="px-3 py-1 rounded-lg bg-rose-600 text-white font-bold inline-flex items-center gap-1 text-[11px]"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>Retry</span>
+                </button>
+              )}
             </div>
           )}
 
@@ -454,16 +438,17 @@ export default function MusicHealthPage() {
             </p>
           )}
 
-          <InteractivePlacesMap
-            apiKey={browserMapsKey}
+          <LeafletPlacesMap
+            title="ENT, Audiology & Voice Specialists Map"
             places={results}
+            center={resolvedCenter}
             selectedId={selectedDocId}
             onSelectPlace={setSelectedDocId}
           />
 
           {results.length > 0 && (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {results.map((doc) => (
+              {results.map((doc, idx) => (
                 <div
                   key={doc.id}
                   onClick={() => setSelectedDocId(doc.id)}
@@ -477,6 +462,9 @@ export default function MusicHealthPage() {
                     <div className="flex items-start justify-between gap-2">
                       <div>
                         <h3 className="text-sm font-extrabold text-charcoal-900 dark:text-white">
+                          <span className="text-champagne-600 dark:text-champagne-400 mr-1.5">
+                            #{idx + 1}
+                          </span>
                           {doc.name}
                         </h3>
                         <p className="text-[11px] font-semibold text-champagne-600 dark:text-champagne-300 capitalize">
@@ -491,7 +479,7 @@ export default function MusicHealthPage() {
                       {doc.address}
                       {typeof doc.distanceKm === 'number' ? ` (${doc.distanceKm} km)` : ''}
                     </p>
-                    {typeof doc.rating === 'number' && (
+                    {typeof doc.rating === 'number' ? (
                       <p className="text-[11px] text-amber-500 font-semibold flex items-center gap-1">
                         <Star className="w-3 h-3 fill-amber-400" />
                         <span>
@@ -499,13 +487,22 @@ export default function MusicHealthPage() {
                           {doc.ratingSource} — not a clinical ranking
                         </span>
                       </p>
+                    ) : (
+                      <p className="text-[11px] text-muted italic">
+                        Directory listing only — verified user ratings unavailable
+                      </p>
                     )}
-                    {doc.phone && (
+                    {doc.phone ? (
                       <p className="text-[11px] text-muted flex items-center gap-1">
                         <Phone className="w-3 h-3" />
                         <a href={`tel:${doc.phone}`} className="font-mono hover:underline">
                           {doc.phone}
                         </a>
+                      </p>
+                    ) : (
+                      <p className="text-[11px] text-muted italic flex items-center gap-1">
+                        <Phone className="w-3 h-3 opacity-50" />
+                        <span>Phone number unavailable from source</span>
                       </p>
                     )}
                   </div>
