@@ -25,13 +25,17 @@ import {
 import { AppShell } from '@/components/layout/AppShell';
 import type { LocalPlaceResult } from '@/lib/places/local-discovery';
 import { formatTime } from '@/lib/utils';
-import { LeafletPlacesMap } from '@/components/maps/LeafletPlacesMap';
+import {
+  fetchBrowserMapsConfig,
+  InteractivePlacesMap,
+  searchGooglePlacesInBrowser,
+} from '@/components/maps/InteractivePlacesMap';
 
 const SPECIALTY_OPTIONS = [
-  { id: 'all', label: 'All ENT, Audiology & Voice Specialists' },
-  { id: 'ent', label: 'ENT Specialists (Otolaryngologists)' },
-  { id: 'audiologist', label: 'Audiologists & Hearing Care' },
-  { id: 'speech', label: 'Speech & Voice Therapists' },
+  { id: 'all', label: 'All ENT, Audiology & Voice Specialists', query: 'ENT specialist audiologist speech therapist' },
+  { id: 'ent', label: 'ENT Specialists (Otolaryngologists)', query: 'ENT specialist otolaryngologist doctor' },
+  { id: 'audiologist', label: 'Audiologists & Hearing Care', query: 'audiologist hearing clinic' },
+  { id: 'speech', label: 'Speech & Voice Therapists', query: 'speech language pathologist voice therapist' },
 ];
 
 export default function MusicHealthPage() {
@@ -49,6 +53,8 @@ export default function MusicHealthPage() {
   const [healthMeta, setHealthMeta] = useState<string | null>(null);
 
   // Specialist Finder State
+  const [browserMapsKey, setBrowserMapsKey] = useState<string | null>(null);
+  const [mapsConfigLoading, setMapsConfigLoading] = useState(true);
   const [resolvedCenter, setResolvedCenter] = useState<{ lat: number; lon: number } | null>(null);
   const [lastSearchPayload, setLastSearchPayload] = useState<{ location?: string; lat?: number; lon?: number } | null>(null);
   const [selectedDocId, setSelectedDocId] = useState<string | null>(null);
@@ -60,6 +66,20 @@ export default function MusicHealthPage() {
   const [providerUsed, setProviderUsed] = useState<string | null>(null);
   const [results, setResults] = useState<LocalPlaceResult[]>([]);
   const [hasSearched, setHasSearched] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    fetchBrowserMapsConfig()
+      .then((cfg) => {
+        if (active) setBrowserMapsKey(cfg.browserApiKey);
+      })
+      .finally(() => {
+        if (active) setMapsConfigLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!timerRunning) return;
@@ -126,6 +146,31 @@ export default function MusicHealthPage() {
     setHasSearched(true);
 
     try {
+      const specMeta = SPECIALTY_OPTIONS.find((s) => s.id === specialty) || SPECIALTY_OPTIONS[0];
+
+      // 1. Try browser Google Places JS API if Google Maps is configured & authorized
+      if (browserMapsKey) {
+        const textQuery = payload.location?.trim()
+          ? `${specMeta.query} in ${payload.location.trim()}`
+          : specMeta.query;
+        const gRes = await searchGooglePlacesInBrowser({
+          apiKey: browserMapsKey,
+          textQuery,
+          lat: payload.lat,
+          lon: payload.lon,
+          categoryLabel: specMeta.label,
+        });
+        if (gRes && gRes.results.length > 0) {
+          setResults(gRes.results);
+          setProviderUsed('Google Places');
+          if (typeof gRes.centerLat === 'number' && typeof gRes.centerLon === 'number') {
+            setResolvedCenter({ lat: gRes.centerLat, lon: gRes.centerLon });
+          }
+          return;
+        }
+      }
+
+      // 2. Fallback to server-side Places / OpenStreetMap directory
       const res = await fetch('/api/places/specialists', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -438,8 +483,10 @@ export default function MusicHealthPage() {
             </p>
           )}
 
-          <LeafletPlacesMap
+          <InteractivePlacesMap
             title="ENT, Audiology & Voice Specialists Map"
+            apiKey={browserMapsKey}
+            configLoading={mapsConfigLoading}
             places={results}
             center={resolvedCenter}
             selectedId={selectedDocId}

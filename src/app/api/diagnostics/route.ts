@@ -291,14 +291,17 @@ export async function GET() {
     lastChecked: now,
   });
 
-  // 6. Interactive Maps & Place Discovery (Leaflet + OpenStreetMap)
-  const serverPlacesKey = process.env.GOOGLE_PLACES_API_KEY?.trim();
+  // 6. Check Google Maps Browser Key Configuration
+  const mapsBrowserKey = (
+    process.env.GOOGLE_MAPS_BROWSER_KEY ||
+    process.env.NEXT_PUBLIC_GOOGLE_MAPS_BROWSER_KEY
+  )?.trim();
   results.push({
-    service: 'Interactive Maps (Leaflet + OpenStreetMap)',
-    status: 'verified',
-    details: serverPlacesKey
-      ? 'Leaflet + OpenStreetMap map tiles active (no Google Maps browser key needed). Server GOOGLE_PLACES_API_KEY also configured for local search.'
-      : 'Leaflet + OpenStreetMap map tiles & Nominatim/Overpass place search active with zero API keys required.',
+    service: 'Google Maps Platform (Browser Key)',
+    status: mapsBrowserKey ? 'configured' : 'missing',
+    details: mapsBrowserKey
+      ? 'GOOGLE_MAPS_BROWSER_KEY present for interactive Maps & Places discovery (requires Billing + Maps JavaScript API + HTTP referrers in Google Cloud Console).'
+      : 'GOOGLE_MAPS_BROWSER_KEY not configured; OpenStreetMap directory fallback remains active.',
     lastChecked: now,
   });
 

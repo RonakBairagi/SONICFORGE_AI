@@ -18,6 +18,10 @@ const {
   isSafeHttpUrl,
   VERIFIED_STARTER_DIRECTORY,
 } = importProjectTs('src/lib/courses/course-discovery.ts');
+const {
+  classifyGoogleMapsErrorText,
+  describeGoogleMapsError,
+} = importProjectTs('src/lib/maps/google-maps-loader.ts');
 
 describe('Experience Selection, Dashboard Catalog & Gemini Config', () => {
   it('displays Advanced for professional internal mode without changing stored enum', () => {
@@ -80,5 +84,16 @@ describe('Experience Selection, Dashboard Catalog & Gemini Config', () => {
       assert.equal(item.originType, 'starter_fallback');
       assert.equal(isSafeHttpUrl(item.officialUrl), true);
     }
+  });
+
+  it('classifies actionable Google Maps error messages cleanly', () => {
+    assert.equal(classifyGoogleMapsErrorText('Google Maps JavaScript API error: BillingNotEnabledMapError'), 'billing_disabled');
+    assert.equal(classifyGoogleMapsErrorText('Google Maps JavaScript API error: RefererNotAllowedMapError'), 'referer_not_allowed');
+    assert.match(describeGoogleMapsError('missing_key'), /GOOGLE_MAPS_BROWSER_KEY/);
+    assert.match(describeGoogleMapsError('billing_disabled'), /BillingNotEnabledMapError/);
+    assert.match(describeGoogleMapsError('referer_not_allowed'), /RefererNotAllowedMapError/);
+    assert.match(describeGoogleMapsError('api_disabled'), /ApiNotActivatedMapError/);
+    assert.match(describeGoogleMapsError('invalid_key'), /InvalidKeyMapError/);
+    assert.match(describeGoogleMapsError('quota_exceeded'), /quota/i);
   });
 });

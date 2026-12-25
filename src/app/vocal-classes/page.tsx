@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   MapPin,
   Search,
@@ -18,7 +18,11 @@ import {
 } from 'lucide-react';
 import { AppShell } from '@/components/layout/AppShell';
 import type { LocalPlaceResult } from '@/lib/places/local-discovery';
-import { LeafletPlacesMap } from '@/components/maps/LeafletPlacesMap';
+import {
+  fetchBrowserMapsConfig,
+  InteractivePlacesMap,
+  searchGooglePlacesInBrowser,
+} from '@/components/maps/InteractivePlacesMap';
 
 const PREFERENCES = [
   { id: 'all', label: 'All Singing & Music Academies' },
@@ -28,6 +32,14 @@ const PREFERENCES = [
   { id: 'coaching', label: 'Vocal Coaching' },
 ];
 
+const PREFERENCE_QUERIES: Record<string, string> = {
+  all: 'singing classes and music academy',
+  beginner: 'beginner singing lessons vocal academy',
+  classical: 'Indian classical vocal training music school',
+  contemporary: 'contemporary singing vocal coach',
+  coaching: 'vocal coach voice training',
+};
+
 export default function VocalClassFinderPage() {
   const [locationInput, setLocationInput] = useState('');
   const [preference, setPreference] = useState('all');
@@ -35,6 +47,8 @@ export default function VocalClassFinderPage() {
   const [assistLoading, setAssistLoading] = useState(false);
   const [assistNote, setAssistNote] = useState<string | null>(null);
 
+  const [browserMapsKey, setBrowserMapsKey] = useState<string | null>(null);
+  const [mapsConfigLoading, setMapsConfigLoading] = useState(true);
   const [resolvedCenter, setResolvedCenter] = useState<{ lat: number; lon: number } | null>(null);
   const [lastSearchPayload, setLastSearchPayload] = useState<{ location?: string; lat?: number; lon?: number } | null>(null);
   const [selectedPlaceId, setSelectedPlaceId] = useState<string | null>(null);
@@ -46,11 +60,26 @@ export default function VocalClassFinderPage() {
   const [results, setResults] = useState<LocalPlaceResult[]>([]);
   const [hasSearched, setHasSearched] = useState(false);
 
+  useEffect(() => {
+    let active = true;
+    fetchBrowserMapsConfig()
+      .then((cfg) => {
+        if (active) setBrowserMapsKey(cfg.browserApiKey);
+      })
+      .finally(() => {
+        if (active) setMapsConfigLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const runSearch = async (payload: {
     location?: string;
     lat?: number;
     lon?: number;
     prefOverride?: string;
+    customGoogleQuery?: string;
   }) => {
     if (loading) return;
     const activePref = payload.prefOverride || preference;
@@ -62,6 +91,34 @@ export default function VocalClassFinderPage() {
     setHasSearched(true);
 
     try {
+      // 1. If Google Maps JavaScript + Places API is authorized, search Google Places first
+      if (browserMapsKey) {
+        const textQuery =
+          payload.customGoogleQuery ||
+          (payload.location?.trim()
+            ? `${PREFERENCE_QUERIES[activePref] || PREFERENCE_QUERIES.all} in ${payload.location.trim()}`
+            : PREFERENCE_QUERIES[activePref] || PREFERENCE_QUERIES.all);
+
+        const gRes = await searchGooglePlacesInBrowser({
+          apiKey: browserMapsKey,
+          textQuery,
+          lat: payload.lat,
+          lon: payload.lon,
+          categoryLabel: 'Vocal / Music Academy',
+        });
+
+        if (gRes && gRes.results.length > 0) {
+          setResults(gRes.results);
+          setProviderUsed('Google Places');
+          setResolvedLocation(payload.location?.trim() || 'Shared Coordinates');
+          if (typeof gRes.centerLat === 'number' && typeof gRes.centerLon === 'number') {
+            setResolvedCenter({ lat: gRes.centerLat, lon: gRes.centerLon });
+          }
+          return;
+        }
+      }
+
+      // 2. Fallback to server-side Places / OpenStreetMap directory
       const res = await fetch('/api/places/vocal-classes', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -115,6 +172,9 @@ export default function VocalClassFinderPage() {
           await runSearch({
             location: nextLoc,
             prefOverride: nextPref,
+            customGoogleQuery: data.googlePlacesQuery
+              ? `${data.googlePlacesQuery} in ${nextLoc}`
+              : undefined,
           });
         }
       }
@@ -287,9 +347,11 @@ export default function VocalClassFinderPage() {
           )}
         </div>
 
-        {/* Embedded Leaflet + OpenStreetMap */}
-        <LeafletPlacesMap
+        {/* Embedded Google Map */}
+        <InteractivePlacesMap
           title="Vocal Classes & Academies Map"
+          apiKey={browserMapsKey}
+          configLoading={mapsConfigLoading}
           places={results}
           center={resolvedCenter}
           selectedId={selectedPlaceId}
