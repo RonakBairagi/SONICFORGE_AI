@@ -20,17 +20,19 @@ export interface StemBackendResolution {
   launchHelp?: string;
 }
 
-const CANDIDATE_LOCAL_PORTS = [
-  process.env.LOCAL_STEM_PORT ? parseInt(process.env.LOCAL_STEM_PORT, 10) : null,
-  8765,
-  8000,
-].filter((p): p is number => p !== null && !isNaN(p) && p > 0);
+function getCandidateLocalPorts(): number[] {
+  const configured = process.env.LOCAL_STEM_PORT ? parseInt(process.env.LOCAL_STEM_PORT, 10) : null;
+  const ports = [configured, 8765, 8000].filter((p): p is number => p !== null && !isNaN(p) && p > 0);
+  return Array.from(new Set(ports));
+}
 
 /**
  * Checks whether the current runtime is in a hosted cloud environment (e.g. Vercel deployment)
  * where loopback localhost (127.0.0.1) cannot reach the user's local machine.
+ * Packaged Electron desktop builds run locally and always allow loopback stem processing.
  */
 export function isProductionEnvironment(): boolean {
+  if (process.env.SONICFORGE_DESKTOP === '1') return false;
   if (process.env.VERCEL === '1') return true;
   if (process.env.VERCEL_ENV === 'production' || process.env.VERCEL_ENV === 'preview') return true;
   if (Boolean(process.env.AWS_LAMBDA_FUNCTION_NAME)) return true;
@@ -179,8 +181,8 @@ export async function resolveActiveLocalServerUrl(): Promise<string | null> {
     return resolution.url;
   }
 
-  // Local development: probe local candidate ports
-  for (const port of CANDIDATE_LOCAL_PORTS) {
+  // Local development / desktop: probe local candidate ports
+  for (const port of getCandidateLocalPorts()) {
     const candidateUrl = `http://127.0.0.1:${port}`;
     try {
       const controller = new AbortController();

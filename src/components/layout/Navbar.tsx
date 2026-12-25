@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import {
@@ -16,6 +16,7 @@ import {
   Phone,
   Mic2,
   Disc3,
+  Cpu,
 } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { useTheme } from '@/context/ThemeContext';
@@ -24,9 +25,16 @@ import { NAV_GROUPS, NAV_ITEMS } from './Sidebar';
 
 export function Navbar() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [isDesktopMode, setIsDesktopMode] = useState(false);
   const pathname = usePathname();
   const { user } = useAuth();
   const { theme, toggleTheme } = useTheme();
+
+  useEffect(() => {
+    if (typeof window !== 'undefined' && window.sonicforgeDesktop?.isDesktop) {
+      setIsDesktopMode(true);
+    }
+  }, []);
 
   const currentNav = NAV_ITEMS.find((item) => item.href === pathname);
   const title = currentNav ? currentNav.name : 'SonicForge Studio';
@@ -74,6 +82,19 @@ export function Navbar() {
             <Disc3 className="w-3.5 h-3.5" />
             <span>Stem Lab</span>
           </Link>
+
+          {/* Desktop Runtime Manager Button (shown only inside Electron Desktop App) */}
+          {isDesktopMode && (
+            <button
+              type="button"
+              onClick={() => window.__openSonicForgeDesktopPanel?.()}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-xs font-bold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20 transition-all"
+              title="Open Desktop Engine & Local Demucs Manager (Ctrl/Cmd+Shift+D)"
+            >
+              <Cpu className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Desktop</span>
+            </button>
+          )}
 
           {/* Theme Toggle Button */}
           <button

@@ -1,0 +1,103 @@
+name: Build SonicForge AI Desktop Installers
+
+# Controlled manual trigger OR explicit desktop release tags (desktop-v*.*)
+# Ordinary commits to main only deploy web to Vercel and never publish desktop releases.
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "desktop-v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-desktop:
+    name: Build Desktop (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: win
+            artifactName: sonicforge-ai-windows
+          - os: macos-latest
+            platform: mac
+            artifactName: sonicforge-ai-macos
+          - os: ubuntu-latest
+            platform: linux
+            artifactName: sonicforge-ai-linux
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run TypeScript & unit verification
+        run: |
+          npm run lint
+          node --test tests/*.mjs
+
+      - name: Generate SonicForge AI desktop icons
+        run: npm run desktop:icons
+
+      - name: Prepare secret-free Next.js standalone & stem server bundle
+        run: npm run desktop:prepare
+
+      - name: Package Windows installer & portable app
+        if: matrix.platform == 'win'
+        run: npx electron-builder --win --publish never
+
+      - name: Package macOS DMG & ZIP
+        if: matrix.platform == 'mac'
+        run: npx electron-builder --mac --publish never
+
+      - name: Package Linux AppImage & DEB
+        if: matrix.platform == 'linux'
+        run: npx electron-builder --linux --publish never
+
+      - name: Upload installer artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifactName }}
+          path: |
+            release-builds/*.exe
+            release-builds/*.dmg
+            release-builds/*.zip
+            release-builds/*.AppImage
+            release-builds/*.deb
+            release-builds/*.blockmap
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish Desktop Release (Tag Only)
+    needs: build-desktop
+    if: startsWith(github.ref, 'refs/tags/desktop-v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all platform installers
+        uses: actions/download-artifact@v4
+        with:
+          path: all-installers
+
+      - name: Create GitHub Release with installers
+        uses: softprops/action-gh-release@v2
+        with:
+          draft: false
+          prerelease: false
+          generate_release_notes: true
+          files: |
+            all-installers/**/*.exe
+            all-installers/**/*.dmg
+            all-installers/**/*.zip
+            all-installers/**/*.AppImage
+            all-installers/**/*.deb

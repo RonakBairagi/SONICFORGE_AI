@@ -40,5 +40,11 @@ next-env.d.ts
 # Local Demucs Audio Processing Server
 local-stem-server/storage/
 local-stem-server/__pycache__/
+local-stem-server/.venv/
+local-stem-server/venv/
 *.pyc
+
+# Desktop App Build Staging & Installers (regenerated locally or in CI)
+/desktop-dist/
+/release-builds/
 

@@ -21,9 +21,10 @@ from fastapi import FastAPI, UploadFile, File, Form, HTTPException, BackgroundTa
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 
-# Base storage directories
+# Base storage directories (supports writable userData override for packaged desktop apps)
 BASE_DIR = Path(__file__).resolve().parent
-STORAGE_DIR = BASE_DIR / "storage"
+_custom_storage = os.environ.get("SONICFORGE_STEM_STORAGE_DIR", "").strip()
+STORAGE_DIR = Path(_custom_storage).expanduser().resolve() if _custom_storage else (BASE_DIR / "storage")
 JOBS_DIR = STORAGE_DIR / "jobs"
 JOBS_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -88,9 +89,10 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# In-memory thread-safe job registry
+# In-memory thread-safe job registry & active Demucs subprocess handles
 # Format: job_id -> { id, status, preset, fileName, createdAt, statusDetails, progress, stems, error }
 job_registry: Dict[str, Dict[str, Any]] = {}
+active_processes: Dict[str, asyncio.subprocess.Process] = {}
 registry_lock = asyncio.Lock()
 
 ALLOWED_EXTENSIONS = {".mp3", ".wav", ".flac", ".ogg", ".m4a"}
@@ -288,14 +290,20 @@ async def run_demucs_subprocess(job_id: str, input_path: Path, preset: str):
     cmd.append(str(input_path))
 
     try:
-        # Run subprocess asynchronously
+        sub_env = os.environ.copy()
+        sub_env["PYTHONIOENCODING"] = "utf-8"
+        sub_env["PYTHONUTF8"] = "1"
+
+        # Run subprocess asynchronously with UTF-8 env for Unicode/space-safe paths
         process = await asyncio.create_subprocess_exec(
             *cmd,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            env=sub_env,
         )
 
         async with registry_lock:
+            active_processes[job_id] = process
             if job_id in job_registry:
                 job_registry[job_id]["statusDetails"] = f"Separating audio stems using Demucs ({DEVICE.upper()})..."
 
@@ -317,6 +325,13 @@ async def run_demucs_subprocess(job_id: str, input_path: Path, preset: str):
 
         await process.wait()
 
+        async with registry_lock:
+            active_processes.pop(job_id, None)
+            was_cancelled = job_id in job_registry and job_registry[job_id].get("status") == "cancelled"
+
+        if was_cancelled:
+            return
+
         if process.returncode != 0:
             stderr_out = await process.stderr.read()
             err_msg = stderr_out.decode("utf-8", errors="replace")
@@ -337,6 +352,10 @@ async def run_demucs_subprocess(job_id: str, input_path: Path, preset: str):
                 job_registry[job_id]["stems"] = stems
 
     except Exception as e:
+        async with registry_lock:
+            active_processes.pop(job_id, None)
+            if job_id in job_registry and job_registry[job_id].get("status") == "cancelled":
+                return
         err_text = str(e)
         async with registry_lock:
             if job_id in job_registry:
@@ -345,6 +364,33 @@ async def run_demucs_subprocess(job_id: str, input_path: Path, preset: str):
                 job_registry[job_id]["isFailed"] = True
                 job_registry[job_id]["error"] = err_text
                 job_registry[job_id]["statusDetails"] = f"Local processing error: {err_text[:120]}"
+
+
+@app.post("/cancel/{job_id}", dependencies=[Depends(verify_stem_auth)])
+async def cancel_job(job_id: str):
+    """Safely terminates an in-progress local Demucs separation subprocess."""
+    async with registry_lock:
+        job = job_registry.get(job_id)
+        proc = active_processes.get(job_id)
+
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    if proc and proc.returncode is None:
+        try:
+            proc.terminate()
+        except Exception:
+            pass
+
+    async with registry_lock:
+        if job_id in job_registry:
+            job_registry[job_id]["status"] = "cancelled"
+            job_registry[job_id]["isComplete"] = False
+            job_registry[job_id]["isFailed"] = True
+            job_registry[job_id]["error"] = "Cancelled by user."
+            job_registry[job_id]["statusDetails"] = "Stem separation cancelled."
+
+    return {"success": True, "jobId": job_id, "status": "cancelled"}
 
 
 @app.post("/separate", dependencies=[Depends(verify_stem_auth)])

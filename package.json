@@ -1,12 +1,22 @@
 {
   "name": "sonicforge-ai",
   "version": "0.1.0",
+  "description": "SonicForge AI — Cross-platform AI Music Studio, Neural Stem Lab, Audio Mastering, Learning Hub & Companion",
+  "author": "Team Quantum_Neurons",
   "private": true,
+  "main": "desktop/main.cjs",
   "scripts": {
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "desktop:icons": "node scripts/generate-desktop-icons.mjs",
+    "desktop:prepare": "node scripts/prepare-desktop-build.mjs",
+    "desktop:dev": "node scripts/run-desktop-dev.mjs",
+    "desktop:pack": "npm run desktop:icons && npm run desktop:prepare && npx electron-builder --dir",
+    "desktop:dist:win": "npm run desktop:icons && npm run desktop:prepare && npx electron-builder --win --publish never",
+    "desktop:dist:mac": "npm run desktop:icons && npm run desktop:prepare && npx electron-builder --mac --publish never",
+    "desktop:dist:linux": "npm run desktop:icons && npm run desktop:prepare && npx electron-builder --linux --publish never"
   },
   "dependencies": {
     "@google/genai": "^3.12.0",
@@ -29,6 +39,8 @@
     "@types/react": "^18.3.11",
     "@types/react-dom": "^18.3.1",
     "autoprefixer": "^10.4.20",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
     "postcss": "^8.4.47",
     "tailwindcss": "^3.4.14",
     "typescript": "^5.6.3"

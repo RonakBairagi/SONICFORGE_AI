@@ -763,9 +763,45 @@ export default function StemsPage() {
     }
   };
 
-  const handleCancelTracking = () => {
+  const [startingDesktopEngine, setStartingDesktopEngine] = useState(false);
+
+  const handleStartDesktopDemucs = async () => {
+    if (!window.sonicforgeDesktop?.isDesktop || startingDesktopEngine) return;
+    setStartingDesktopEngine(true);
+    setErrorMessage(null);
+    try {
+      const next = await window.sonicforgeDesktop.startStemServer();
+      if (next.status === 'running' || next.status === 'external') {
+        setLocalServerStatus({
+          online: true,
+          port: next.port,
+          device: next.device || 'cpu',
+          deviceName: next.deviceName || 'Host CPU',
+        });
+        success('Local Demucs Online', `Connected on port ${next.port || 8765}.`);
+      } else {
+        setErrorMessage(next.error || 'Could not start local Demucs service. Open Desktop Engine Manager to view logs.');
+      }
+    } finally {
+      setStartingDesktopEngine(false);
+    }
+  };
+
+  const handleCancelTracking = async () => {
     if (pollTimerRef.current) clearTimeout(pollTimerRef.current);
     if (elapsedTimerRef.current) clearInterval(elapsedTimerRef.current);
+    const activeJobId = creationId;
+    const isLocalActive =
+      engineMode === 'local' &&
+      activeJobId &&
+      (pipelineStage === 'queue' || pipelineStage === 'processing');
+
+    if (isLocalActive) {
+      fetch(`/api/stems/local/cancel?jobId=${encodeURIComponent(activeJobId)}`, {
+        method: 'POST',
+      }).catch(() => {});
+    }
+
     isSubmittingRef.current = false;
     consecutiveErrorsRef.current = 0;
     localStorage.removeItem(LOCAL_STORAGE_KEY);
@@ -774,7 +810,7 @@ export default function StemsPage() {
     setAudioId(null);
     setStatusDetails('');
     setErrorMessage(null);
-    info('Job Dismissed', 'Stopped tracking current stem job.');
+    info('Job Dismissed', isLocalActive ? 'Cancelled local Demucs job.' : 'Stopped tracking current stem job.');
   };
 
   // Master playback control
@@ -953,10 +989,27 @@ export default function StemsPage() {
                   Demucs v4 HT Active (Port {localServerStatus?.port || 8765} • CPU)
                 </span>
               ) : (
-                <span className="inline-flex items-center gap-2 text-xs font-bold text-rose-500">
-                  <span className="w-2 h-2 rounded-full bg-rose-500" />
-                  Backend Offline (Run: python -m uvicorn server:app --port 8765)
-                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="inline-flex items-center gap-2 text-xs font-bold text-rose-500">
+                    <span className="w-2 h-2 rounded-full bg-rose-500" />
+                    Backend Offline (Run: python -m uvicorn server:app --port 8765)
+                  </span>
+                  {typeof window !== 'undefined' && window.sonicforgeDesktop?.isDesktop && (
+                    <button
+                      type="button"
+                      disabled={startingDesktopEngine}
+                      onClick={handleStartDesktopDemucs}
+                      className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold inline-flex items-center gap-1 disabled:opacity-50"
+                    >
+                      {startingDesktopEngine ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : (
+                        <Zap className="w-3 h-3" />
+                      )}
+                      <span>{startingDesktopEngine ? 'Starting...' : 'Start Engine'}</span>
+                    </button>
+                  )}
+                </div>
               )
             ) : (
               <span className="inline-flex items-center gap-2 text-xs font-bold text-champagne-600 dark:text-champagne-300">
