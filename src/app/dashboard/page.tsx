@@ -5,39 +5,34 @@ import Link from 'next/link';
 import {
   Sparkles,
   Music2,
-  Volume2,
   FolderKanban,
   Library,
-  BotMessageSquare,
   Activity,
   ArrowRight,
   Play,
   Pause,
   Clock,
   Disc3,
-  Sliders,
-  Mic2,
-  Heart,
   Download,
   Radio,
   Piano,
-  Layers,
   BookOpen,
   Zap,
   HeartHandshake,
   Cpu,
   SlidersHorizontal,
   Gamepad2,
-  MapPin,
-  HeartPulse,
 } from 'lucide-react';
 import { AppShell } from '@/components/layout/AppShell';
 import { useAuth } from '@/context/AuthContext';
 import { useAudioPlayer } from '@/context/AudioPlayerContext';
+import { ExperienceModeSelector } from '@/components/onboarding/ExperienceModeOnboarding';
+import { ExploreMoreCatalog } from '@/components/dashboard/ExploreMoreCatalog';
+import { ToolIcon } from '@/components/dashboard/ToolIcon';
 import {
-  ExperienceModeOnboardingModal,
-  ExperienceModeSelector,
-} from '@/components/onboarding/ExperienceModeOnboarding';
+  experienceDisplayName,
+  getFeaturedToolsForLevel,
+} from '@/lib/tool-catalog';
 import {
   getUserTracks,
   getUserSoundEffects,
@@ -47,7 +42,7 @@ import { GeneratedTrack, GeneratedSoundEffect, StudioProject } from '@/types';
 import { formatDate, downloadAudioFile } from '@/lib/utils';
 
 export default function DashboardPage() {
-  const { user, profile, experienceLevel, onboardingCompleted, setExperienceLevel, completeOnboarding } = useAuth();
+  const { user, profile, experienceLevel, setExperienceLevel } = useAuth();
   const { play, pause, current, isPlaying } = useAudioPlayer();
 
   const [recentTracks, setRecentTracks] = useState<GeneratedTrack[]>([]);
@@ -88,244 +83,189 @@ export default function DashboardPage() {
   }, [uid]);
 
   const artistName = profile?.displayName || user?.email?.split('@')[0] || 'Studio Artist';
+  const featuredTools = getFeaturedToolsForLevel(experienceLevel);
+  const displayMode = experienceDisplayName(experienceLevel);
 
-  const studioTools = [
-    {
-      title: 'AI Music Studio',
-      desc: 'Unified songwriting & music studio: describe concepts, craft custom lyrics & sections, and compose tracks.',
-      href: '/studio',
-      icon: Music2,
-      badge: 'Unified AI',
-      color: 'from-plum-600 to-plum-800',
-      modes: ['professional', 'intermediate', 'beginner'],
-    },
-    {
-      title: 'Sound Effects Lab',
-      desc: 'Cinematic foley, atmospheric risers, impact sweeps, and organic SFX.',
-      href: '/sfx',
-      icon: Volume2,
-      badge: 'v3 Fast',
-      color: 'from-plum-700 to-champagne-600',
-      modes: ['professional', 'intermediate'],
-    },
-    {
-      title: 'Neural Stem Lab',
-      desc: 'Separate Vocals, Drums, Bass & Instruments via local Demucs or gateway.',
-      href: '/stems',
-      icon: Disc3,
-      badge: 'Stems',
-      color: 'from-champagne-600 to-plum-700',
-      modes: ['professional', 'intermediate'],
-    },
-    {
-      title: 'Sonic Loop Lab',
-      desc: 'Multi-track audio mixing, timeline arrangement, pan/volume & WAV export.',
-      href: '/loop-lab',
-      icon: Layers,
-      badge: 'Mixer',
-      color: 'from-plum-600 to-indigo-700',
-      modes: ['intermediate', 'professional'],
-    },
-    {
-      title: 'Sonic Mastering Suite',
-      desc: 'Browser Web Audio DSP: EQ, dynamics, stereo imaging, noise cleanup, A/B & WAV export.',
-      href: '/mastering',
-      icon: SlidersHorizontal,
-      badge: 'DSP',
-      color: 'from-champagne-500 to-plum-600',
-      modes: ['professional', 'intermediate'],
-    },
-    {
-      title: 'Music Learning Hub',
-      desc: 'Chords, scales, YouTube video guides, university courses & saved progress.',
-      href: '/chords',
-      icon: BookOpen,
-      badge: 'Learn',
-      color: 'from-emerald-600 to-teal-700',
-      modes: ['beginner', 'intermediate', 'professional'],
-    },
-    {
-      title: 'Virtual Piano & Gesture Synth',
-      desc: 'OnlinePianist launch card + webcam hand-gesture & touch synth studio.',
-      href: '/instruments',
-      icon: Gamepad2,
-      badge: 'Play',
-      color: 'from-indigo-600 to-plum-700',
-      modes: ['beginner', 'intermediate'],
-    },
-    {
-      title: 'Sonic Harmonium',
-      desc: 'Virtual acoustic harmonium synth with Sargam keys and drone reeds.',
-      href: '/harmonium',
-      icon: Piano,
-      badge: 'Sargam',
-      color: 'from-plum-800 to-plum-950',
-      modes: ['beginner', 'intermediate'],
-    },
-    {
-      title: 'SonicTune Tuner & Pitch Coach',
-      desc: 'Real-time microphone pitch detection, tuning & vocal contour training.',
-      href: '/tuner',
-      icon: Radio,
-      badge: 'Pitch',
-      color: 'from-champagne-500 to-champagne-700',
-      modes: ['beginner', 'intermediate'],
-    },
-    {
-      title: 'Vocal Class Finder',
-      desc: 'Find genuine nearby singing classes, vocal coaches & music academies.',
-      href: '/vocal-classes',
-      icon: MapPin,
-      badge: 'Nearby',
-      color: 'from-sky-600 to-indigo-700',
-      modes: ['beginner', 'intermediate'],
-    },
-    {
-      title: 'Music Health & Vocal Care',
-      desc: 'Non-diagnostic vocal & hearing care tips, break timer & ENT/audiologist finder.',
-      href: '/health',
-      icon: HeartPulse,
-      badge: 'Care',
-      color: 'from-rose-600 to-plum-700',
-      modes: ['beginner', 'intermediate', 'professional'],
-    },
-    {
-      title: 'Wellbeing Companion',
-      desc: 'Multilingual mood-based song recommendations & non-clinical listening support.',
-      href: '/companion',
-      icon: HeartHandshake,
-      badge: 'Listen',
-      color: 'from-emerald-600 to-plum-700',
-      modes: ['beginner', 'intermediate', 'professional'],
-    },
-  ];
-
-  const prioritizedTools = [...studioTools].sort((a, b) => {
-    const aIdx = a.modes.indexOf(experienceLevel);
-    const bIdx = b.modes.indexOf(experienceLevel);
-    const aRank = aIdx === -1 ? 99 : aIdx;
-    const bRank = bIdx === -1 ? 99 : bIdx;
-    return aRank - bRank;
-  });
+  const modeHeroDescription =
+    experienceLevel === 'beginner'
+      ? 'Beginner Workspace — Start comfortably with AI Music Studio & Songwriting, SonicTune Tuner, Harmonium, Pitch Coach, and Rhythm Practice.'
+      : experienceLevel === 'intermediate'
+        ? 'Intermediate Workspace — Practice tuning, harmonium, rhythm & taal, vocal pitch, Chord & Scale Hub, YouTube lessons, and virtual instruments.'
+        : 'Advanced Workspace — Direct access to AI Music Studio, Sound Effects Studio, Neural Stem Lab, Sonic Loop Lab, Mastering Suite, Wellbeing & SonicPod.';
 
   return (
     <AppShell>
       <div className="space-y-8">
-        {!onboardingCompleted && (
-          <ExperienceModeOnboardingModal
-            currentLevel={experienceLevel}
-            onSelectComplete={completeOnboarding}
-          />
-        )}
-
-        {/* Cinematic Welcome Hero */}
+        {/* Tailored Welcome Hero */}
         <div className="relative rounded-3xl glass-panel-elevated p-6 sm:p-8 overflow-hidden">
-          <div className="relative z-10 max-w-3xl space-y-3">
+          <div className="relative z-10 max-w-4xl space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-champagne-400/15 border border-champagne-400/30 text-champagne-700 dark:text-champagne-300 text-xs font-bold">
                 <Sparkles className="w-3.5 h-3.5" />
-                SonicForge AI • Quantum_Neurons • VishwaNova 2.0
+                SonicForge AI • {displayMode} Dashboard
               </span>
 
-              <ExperienceModeSelector value={experienceLevel} onChange={setExperienceLevel} compact />
+              <div className="flex flex-wrap items-center gap-2">
+                <ExperienceModeSelector value={experienceLevel} onChange={setExperienceLevel} compact />
+                <Link
+                  href="/experience"
+                  className="px-3 py-1.5 rounded-xl bg-white/70 dark:bg-charcoal-900/70 border border-plum-700/15 dark:border-white/10 text-[11px] font-bold text-charcoal-800 dark:text-lavender-100 hover:border-champagne-400/40"
+                >
+                  Selection Screen
+                </Link>
+              </div>
             </div>
 
             <h1 className="text-3xl sm:text-4xl font-extrabold tracking-tight text-charcoal-900 dark:text-white">
               Welcome, <span className="bg-gradient-to-r from-plum-600 via-champagne-500 to-plum-400 bg-clip-text text-transparent">{artistName}</span>
             </h1>
 
-            <p className="text-sm text-muted">
-              Produce studio-grade AI music, isolate multitrack stems, design cinematic sound effects, and practice your instruments with intelligent audio tooling.
+            <p className="text-sm text-muted max-w-2xl leading-relaxed">
+              {modeHeroDescription}
             </p>
 
             <div className="flex flex-wrap items-center gap-3 pt-2">
-              <Link
-                href="/studio"
-                className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-plum-600 via-plum-700 to-champagne-600 hover:from-plum-500 hover:to-champagne-500 text-white font-extrabold text-xs shadow-lg shadow-plum-950/20 flex items-center gap-2 transition-all"
-              >
-                <Zap className="w-4 h-4 text-champagne-300" />
-                <span>Create New Track</span>
-              </Link>
-              <Link
-                href="/stems"
-                className="px-4 py-2.5 rounded-xl glass-panel text-xs font-bold text-charcoal-800 dark:text-lavender-100 hover:border-champagne-400/40 flex items-center gap-2 transition-all"
-              >
-                <Disc3 className="w-4 h-4 text-champagne-500" />
-                <span>Split Stems</span>
-              </Link>
-              <Link
-                href="/assistant"
-                className="px-4 py-2.5 rounded-xl glass-panel text-xs font-bold text-charcoal-800 dark:text-lavender-100 hover:border-champagne-400/40 flex items-center gap-2 transition-all"
-              >
-                <BotMessageSquare className="w-4 h-4 text-plum-500 dark:text-lavender-300" />
-                <span>Sonic Voice Assistant</span>
-              </Link>
-              <Link
-                href="/companion"
-                className="px-4 py-2.5 rounded-xl glass-panel text-xs font-bold text-charcoal-800 dark:text-lavender-100 hover:border-champagne-400/40 flex items-center gap-2 transition-all"
-              >
-                <HeartHandshake className="w-4 h-4 text-emerald-500" />
-                <span>Wellbeing Companion</span>
-              </Link>
-              <Link
-                href="/sonicpod"
-                className="px-4 py-2.5 rounded-xl glass-panel text-xs font-bold text-charcoal-800 dark:text-lavender-100 hover:border-champagne-400/40 flex items-center gap-2 transition-all"
-              >
-                <Cpu className="w-4 h-4 text-amber-500" />
-                <span>SonicPod Simulator</span>
-              </Link>
+              {experienceLevel === 'beginner' && (
+                <>
+                  <Link
+                    href="/studio"
+                    className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-plum-600 via-plum-700 to-champagne-600 hover:from-plum-500 hover:to-champagne-500 text-white font-extrabold text-xs shadow-lg shadow-plum-950/20 flex items-center gap-2 transition-all"
+                  >
+                    <Zap className="w-4 h-4 text-champagne-300" />
+                    <span>Open AI Music Studio</span>
+                  </Link>
+                  <Link
+                    href="/harmonium"
+                    className="px-4 py-2.5 rounded-xl glass-panel text-xs font-bold text-charcoal-800 dark:text-lavender-100 hover:border-champagne-400/40 flex items-center gap-2 transition-all"
+                  >
+                    <Piano className="w-4 h-4 text-champagne-500" />
+                    <span>Play Sonic Harmonium</span>
+                  </Link>
+                  <Link
+                    href="/tuner"
+                    className="px-4 py-2.5 rounded-xl glass-panel text-xs font-bold text-charcoal-800 dark:text-lavender-100 hover:border-champagne-400/40 flex items-center gap-2 transition-all"
+                  >
+                    <Radio className="w-4 h-4 text-emerald-500" />
+                    <span>Tune Instrument</span>
+                  </Link>
+                </>
+              )}
+              {experienceLevel === 'intermediate' && (
+                <>
+                  <Link
+                    href="/chords"
+                    className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-plum-600 via-plum-700 to-champagne-600 hover:from-plum-500 hover:to-champagne-500 text-white font-extrabold text-xs shadow-lg shadow-plum-950/20 flex items-center gap-2 transition-all"
+                  >
+                    <BookOpen className="w-4 h-4 text-champagne-300" />
+                    <span>Open Learning Hub &amp; Chords</span>
+                  </Link>
+                  <Link
+                    href="/practice"
+                    className="px-4 py-2.5 rounded-xl glass-panel text-xs font-bold text-charcoal-800 dark:text-lavender-100 hover:border-champagne-400/40 flex items-center gap-2 transition-all"
+                  >
+                    <Activity className="w-4 h-4 text-amber-500" />
+                    <span>Rhythm &amp; Taal Practice</span>
+                  </Link>
+                  <Link
+                    href="/instruments"
+                    className="px-4 py-2.5 rounded-xl glass-panel text-xs font-bold text-charcoal-800 dark:text-lavender-100 hover:border-champagne-400/40 flex items-center gap-2 transition-all"
+                  >
+                    <Gamepad2 className="w-4 h-4 text-indigo-400" />
+                    <span>Virtual Instruments</span>
+                  </Link>
+                </>
+              )}
+              {experienceLevel === 'professional' && (
+                <>
+                  <Link
+                    href="/studio"
+                    className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-plum-600 via-plum-700 to-champagne-600 hover:from-plum-500 hover:to-champagne-500 text-white font-extrabold text-xs shadow-lg shadow-plum-950/20 flex items-center gap-2 transition-all"
+                  >
+                    <Zap className="w-4 h-4 text-champagne-300" />
+                    <span>Create New Track</span>
+                  </Link>
+                  <Link
+                    href="/stems"
+                    className="px-4 py-2.5 rounded-xl glass-panel text-xs font-bold text-charcoal-800 dark:text-lavender-100 hover:border-champagne-400/40 flex items-center gap-2 transition-all"
+                  >
+                    <Disc3 className="w-4 h-4 text-champagne-500" />
+                    <span>Split Stems</span>
+                  </Link>
+                  <Link
+                    href="/mastering"
+                    className="px-4 py-2.5 rounded-xl glass-panel text-xs font-bold text-charcoal-800 dark:text-lavender-100 hover:border-champagne-400/40 flex items-center gap-2 transition-all"
+                  >
+                    <SlidersHorizontal className="w-4 h-4 text-plum-500 dark:text-lavender-300" />
+                    <span>Mastering Suite</span>
+                  </Link>
+                  <Link
+                    href="/companion"
+                    className="px-4 py-2.5 rounded-xl glass-panel text-xs font-bold text-charcoal-800 dark:text-lavender-100 hover:border-champagne-400/40 flex items-center gap-2 transition-all"
+                  >
+                    <HeartHandshake className="w-4 h-4 text-emerald-500" />
+                    <span>Wellbeing Companion</span>
+                  </Link>
+                  <Link
+                    href="/sonicpod"
+                    className="px-4 py-2.5 rounded-xl glass-panel text-xs font-bold text-charcoal-800 dark:text-lavender-100 hover:border-champagne-400/40 flex items-center gap-2 transition-all"
+                  >
+                    <Cpu className="w-4 h-4 text-amber-500" />
+                    <span>SonicPod Companion</span>
+                  </Link>
+                </>
+              )}
             </div>
           </div>
         </div>
 
-        {/* Quick Access Creative Studio Tools */}
+        {/* Prioritized Workspace Grid */}
         <div className="space-y-4">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <h2 className="text-lg font-extrabold tracking-tight text-charcoal-900 dark:text-white flex items-center gap-2">
               <Sparkles className="w-4 h-4 text-champagne-500" />
-              Creative Studio Workspaces
+              <span>Recommended for {displayMode} Mode</span>
             </h2>
-            <span className="text-xs text-muted">Select an engine to begin</span>
+            <span className="text-xs text-muted">{featuredTools.length} core workspaces</span>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {prioritizedTools.map((tool) => {
-              const Icon = tool.icon;
-              return (
-                <Link
-                  key={tool.title}
-                  href={tool.href}
-                  className="glass-panel p-5 rounded-3xl flex flex-col justify-between hover:border-champagne-400/40 hover:shadow-lg transition-all group relative overflow-hidden"
-                >
-                  <div className="space-y-3">
-                    <div className="flex items-center justify-between">
-                      <div className={`w-10 h-10 rounded-2xl bg-gradient-to-tr ${tool.color} flex items-center justify-center text-white shadow-md shadow-plum-950/20 group-hover:scale-110 transition-transform`}>
-                        <Icon className="w-5 h-5 text-champagne-300" />
-                      </div>
-                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-champagne-400/15 border border-champagne-400/25 text-champagne-700 dark:text-champagne-300">
-                        {tool.badge}
-                      </span>
+            {featuredTools.map((tool) => (
+              <Link
+                key={tool.id}
+                href={tool.href}
+                className="glass-panel p-5 rounded-3xl flex flex-col justify-between hover:border-champagne-400/40 hover:shadow-lg transition-all group relative overflow-hidden"
+              >
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between">
+                    <div className={`w-10 h-10 rounded-2xl bg-gradient-to-tr ${tool.color} flex items-center justify-center text-white shadow-md shadow-plum-950/20 group-hover:scale-110 transition-transform`}>
+                      <ToolIcon iconKey={tool.iconKey} className="w-5 h-5 text-champagne-300" />
                     </div>
-
-                    <div>
-                      <h3 className="font-extrabold text-sm text-charcoal-900 dark:text-white group-hover:text-champagne-600 dark:group-hover:text-champagne-300 transition-colors">
-                        {tool.title}
-                      </h3>
-                      <p className="text-xs text-muted mt-1 leading-relaxed">
-                        {tool.desc}
-                      </p>
-                    </div>
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-champagne-400/15 border border-champagne-400/25 text-champagne-700 dark:text-champagne-300">
+                      {tool.badge}
+                    </span>
                   </div>
 
-                  <div className="flex items-center gap-1 text-[11px] font-bold text-champagne-600 dark:text-champagne-400 pt-4">
-                    <span>Open Workspace</span>
-                    <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-1 transition-transform" />
+                  <div>
+                    <h3 className="font-extrabold text-sm text-charcoal-900 dark:text-white group-hover:text-champagne-600 dark:group-hover:text-champagne-300 transition-colors">
+                      {tool.title}
+                    </h3>
+                    <p className="text-xs text-muted mt-1 leading-relaxed">
+                      {tool.desc}
+                    </p>
                   </div>
-                </Link>
-              );
-            })}
+                </div>
+
+                <div className="flex items-center gap-1 text-[11px] font-bold text-champagne-600 dark:text-champagne-400 pt-4">
+                  <span>Open Workspace</span>
+                  <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-1 transition-transform" />
+                </div>
+              </Link>
+            ))}
           </div>
         </div>
+
+        {/* Searchable Explore More Directory */}
+        <ExploreMoreCatalog currentLevel={experienceLevel} />
 
         {/* Studio Production Summary & Recent Generations */}
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">

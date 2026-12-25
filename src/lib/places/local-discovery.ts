@@ -12,6 +12,8 @@ export interface LocalPlaceResult {
   name: string;
   categoryLabel: string;
   address: string;
+  lat?: number;
+  lon?: number;
   distanceKm?: number;
   phone?: string;
   website?: string;
@@ -182,6 +184,8 @@ async function searchWithGooglePlaces(params: {
       name: p.displayName?.text || 'Unnamed Provider',
       categoryLabel: params.categoryLabel,
       address: p.formattedAddress || 'Address not published',
+      lat: pLat,
+      lon: pLon,
       distanceKm: dist,
       phone: p.nationalPhoneNumber || p.internationalPhoneNumber,
       website: p.websiteUri,
@@ -280,6 +284,8 @@ out center 20;
         tags.amenity?.replace(/_/g, ' ') ||
         params.categoryLabel,
       address,
+      lat: pLat,
+      lon: pLon,
       distanceKm,
       phone,
       website,

@@ -49,7 +49,7 @@ export default function LoginPage() {
 
   useEffect(() => {
     if (!authLoading && user) {
-      router.replace('/dashboard');
+      router.replace('/experience');
     }
   }, [authLoading, user, router]);
 
@@ -68,7 +68,7 @@ export default function LoginPage() {
     try {
       await loginWithEmail(email.trim(), password);
       success('Welcome back!', 'Signed in successfully.');
-      router.push('/dashboard');
+      router.push('/experience');
     } catch (err: unknown) {
       let msg = 'Authentication failed. Please verify your email and password.';
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -98,7 +98,7 @@ export default function LoginPage() {
       } else {
         await signInWithGoogle();
         success('Welcome to SonicForge!', 'Signed in with Google.');
-        router.push('/dashboard');
+        router.push('/experience');
       }
     } catch (err: unknown) {
       const parsed = formatFirebaseAuthError(err);
@@ -135,8 +135,8 @@ export default function LoginPage() {
   };
 
   const handleGuestEntry = () => {
-    info('Guest Producer Mode', 'Entering SonicForge studio in guest preview.');
-    router.push('/dashboard');
+    info('Guest Producer Mode', 'Choose your starting SonicForge experience.');
+    router.push('/experience');
   };
 
   return (

@@ -51,6 +51,7 @@ export const NAV_GROUPS: NavGroup[] = [
     title: 'Home & Listening',
     items: [
       { name: 'Dashboard', href: '/dashboard', icon: LayoutDashboard },
+      { name: 'Switch Experience', href: '/experience', icon: Sparkles, badge: 'Mode' },
       { name: 'Wellbeing Companion', href: '/companion', icon: HeartHandshake, badge: 'Listen' },
       { name: 'SonicPod Companion', href: '/sonicpod', icon: Cpu, badge: 'Pod' },
     ],
@@ -60,21 +61,21 @@ export const NAV_GROUPS: NavGroup[] = [
     title: 'Creative & Audio Studio',
     items: [
       { name: 'AI Music Studio', href: '/studio', icon: Music2, badge: 'Songs' },
-      { name: 'Sound Effects Studio', href: '/sfx', icon: Volume2 },
+      { name: 'Sound Effects', href: '/sfx', icon: Volume2 },
       { name: 'Neural Stem Lab', href: '/stems', icon: Disc3, badge: 'Stems' },
       { name: 'Sonic Loop Lab', href: '/loop-lab', icon: Layers, badge: 'Mixer' },
-      { name: 'Sonic Mastering Suite', href: '/mastering', icon: SlidersHorizontal, badge: 'DSP' },
+      { name: 'Mastering Suite', href: '/mastering', icon: SlidersHorizontal, badge: 'DSP' },
     ],
   },
   {
     id: 'learning',
     title: 'Music Learning & Instruments',
     items: [
-      { name: 'Music Learning Hub', href: '/chords', icon: BookOpen, badge: 'Hub' },
-      { name: 'Virtual Piano & Gesture Synth', href: '/instruments', icon: Gamepad2, badge: 'Play' },
+      { name: 'Learning Hub & Chords', href: '/chords', icon: BookOpen, badge: 'Hub' },
+      { name: 'Virtual Instruments', href: '/instruments', icon: Gamepad2, badge: 'Play' },
       { name: 'Sonic Harmonium', href: '/harmonium', icon: Piano, badge: 'Sargam' },
       { name: 'SonicTune Tuner', href: '/tuner', icon: Radio, badge: 'Pitch' },
-      { name: 'Rhythm & Practice', href: '/practice', icon: Activity, badge: 'Taal' },
+      { name: 'Rhythm & Taal', href: '/practice', icon: Activity, badge: 'Taal' },
       { name: 'Vocal Pitch Coach', href: '/vocal-coach', icon: Sparkles, badge: 'Live' },
     ],
   },
@@ -82,8 +83,8 @@ export const NAV_GROUPS: NavGroup[] = [
     id: 'care',
     title: 'Classes & Vocal Health',
     items: [
-      { name: 'Vocal Class Finder', href: '/vocal-classes', icon: MapPin, badge: 'Nearby' },
-      { name: 'Music Health & Vocal Care', href: '/health', icon: HeartPulse, badge: 'Care' },
+      { name: 'Vocal Class Finder', href: '/vocal-classes', icon: MapPin, badge: 'Map' },
+      { name: 'Vocal Care & Health', href: '/health', icon: HeartPulse, badge: 'Care' },
     ],
   },
   {
@@ -153,8 +154,13 @@ export function Sidebar({ className = '' }: { className?: string }) {
                     AI
                   </span>
                 </div>
-                <span className="text-[10px] text-muted font-medium tracking-wide capitalize">
-                  {experienceLevel} Mode
+                <span className="text-[10px] text-muted font-medium tracking-wide">
+                  {experienceLevel === 'professional'
+                    ? 'Advanced'
+                    : experienceLevel === 'intermediate'
+                      ? 'Intermediate'
+                      : 'Beginner'}{' '}
+                  Mode
                 </span>
               </div>
             )}

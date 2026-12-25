@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { generateGeminiJson, getGeminiApiKey } from '@/lib/gemini';
 
 export const dynamic = 'force-dynamic';
 
@@ -167,11 +168,65 @@ export async function POST(req: NextRequest) {
     .filter(Boolean)
     .join(' ');
 
+  let geminiGuidance: {
+    overview: string;
+    studyTips: string[];
+    suggestedKeywords: string[];
+    modelUsed?: string;
+  } | null = null;
+
+  // Optional Gemini explanation grounded strictly in retrieved catalog programmes
+  if (getGeminiApiKey() && (query.length > 0 || category !== 'any')) {
+    const groundedList = matches
+      .map((c) => `- ${c.title} (${c.institution}, ${c.country}, ${c.delivery}, category: ${c.category})`)
+      .join('\n');
+
+    const prompt = `A learner searched for music courses:
+Query: "${body.query?.trim() || 'general exploration'}"
+Discipline filter: "${body.category || 'Any'}"
+Delivery preference: "${body.delivery || 'Any'}"
+
+Retrieved verified institutions from our starter directory:
+${groundedList || '(No direct local directory entry matched those exact filters.)'}
+
+Return strict JSON with keys:
+{
+  "overview": "2-3 concise sentences explaining how these retrieved programmes fit their request, or what to search externally if none matched. NEVER invent tuition fees, phone numbers, accreditation claims, emails, or start dates.",
+  "studyTips": ["up to 2 short practical next steps for choosing a level-appropriate course"],
+  "suggestedKeywords": ["up to 3 useful search terms for external university/MOOC portals"]
+}`;
+
+    const aiRes = await generateGeminiJson<{
+      overview?: string;
+      studyTips?: string[];
+      suggestedKeywords?: string[];
+    }>({
+      systemInstruction:
+        'You are a careful music-education advisor inside SonicForge AI. Base recommendations strictly on the retrieved entries provided in the prompt. Never fabricate fees, phone numbers, emails, seat availability, or accreditation.',
+      prompt,
+      temperature: 0.25,
+      maxOutputTokens: 450,
+      timeoutMs: 9000,
+    });
+
+    if (aiRes.ok && aiRes.data?.overview) {
+      geminiGuidance = {
+        overview: aiRes.data.overview,
+        studyTips: Array.isArray(aiRes.data.studyTips) ? aiRes.data.studyTips.slice(0, 3) : [],
+        suggestedKeywords: Array.isArray(aiRes.data.suggestedKeywords)
+          ? aiRes.data.suggestedKeywords.slice(0, 4)
+          : [],
+        modelUsed: aiRes.modelUsed,
+      };
+    }
+  }
+
   return NextResponse.json({
     success: true,
     courses: matches,
+    geminiGuidance,
     directoryScopeNotice:
-      'Showing SonicForge AI’s curated starter directory of verified institutions (not a complete global course database). Verify current intake dates and fees directly on each provider’s official portal.',
+      'Showing SonicForge AI’s curated starter directory of verified institutions (not a complete global course database). Verify current intake dates, fees, and contact details directly on each provider’s official portal.',
     externalDirectoryLinks: [
       {
         label: 'Search Class Central Music Directory',

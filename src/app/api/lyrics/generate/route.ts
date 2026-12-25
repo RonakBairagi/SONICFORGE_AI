@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { generateGeminiContent, getGeminiApiKey } from '@/lib/gemini';
 
 interface LyricRequest {
   title?: string;
@@ -20,14 +21,8 @@ export async function POST(req: NextRequest) {
       language = 'English',
     } = body;
 
-    const geminiApiKey = (
-      process.env.GEMINI_API_KEY ||
-      process.env.GOOGLE_API_KEY ||
-      process.env.GOOGLE_GENAI_API_KEY
-    )?.trim();
-
-    // 1. If Gemini API is configured, use Gemini to write lyrics
-    if (geminiApiKey) {
+    // 1. If Gemini API is configured, use official @google/genai wrapper
+    if (getGeminiApiKey()) {
       try {
         const prompt = `Write professional, creative song lyrics for a song titled "${title}".
 Genre: ${genre}
@@ -38,32 +33,20 @@ Language: ${language}
 Use standard song section tags: [Verse 1], [Pre-Chorus], [Chorus], [Verse 2], [Bridge], [Chorus], [Outro].
 Write meaningful, rhyming, rhythmic lines suited for singing. Do not include introductory notes or markdown code fences; output only the lyrics with section headers.`;
 
-        const geminiRes = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${geminiApiKey}`,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              contents: [{ parts: [{ text: prompt }] }],
-              generationConfig: {
-                temperature: 0.8,
-                maxOutputTokens: 800,
-              },
-            }),
-          }
-        );
+        const geminiRes = await generateGeminiContent({
+          prompt,
+          temperature: 0.8,
+          maxOutputTokens: 850,
+          timeoutMs: 12000,
+        });
 
-        if (geminiRes.ok) {
-          const geminiData = await geminiRes.json();
-          const generatedText =
-            geminiData?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
-          if (generatedText) {
-            return NextResponse.json({
-              success: true,
-              lyrics: generatedText,
-              provider: 'gemini',
-            });
-          }
+        if (geminiRes.ok && geminiRes.text) {
+          return NextResponse.json({
+            success: true,
+            lyrics: geminiRes.text,
+            provider: 'gemini',
+            model: geminiRes.modelUsed,
+          });
         }
       } catch (geminiErr) {
         console.warn('Gemini lyrics generation notice:', geminiErr);

@@ -43,6 +43,8 @@ export default function VirtualInstrumentsPage() {
   const [waveform, setWaveform] = useState<'triangle' | 'sine' | 'sawtooth'>('triangle');
   const [synthVolumeDb, setSynthVolumeDb] = useState(-10);
   const [activePadIndex, setActivePadIndex] = useState<number | null>(null);
+  const [showGestureSynthEmbed, setShowGestureSynthEmbed] = useState(false);
+  const [embedLoaded, setEmbedLoaded] = useState(false);
 
   // Optional Webcam Hand-Tracking State (NEVER requested on page load)
   const [cameraState, setCameraState] = useState<
@@ -301,37 +303,93 @@ export default function VirtualInstrumentsPage() {
             </a>
           </div>
 
-          {/* Official Gesture Synth Launch Card */}
+          {/* Official Gesture Synth (gesturesynth.com) Card */}
           <div className="glass-panel rounded-3xl p-6 space-y-4 flex flex-col justify-between border border-plum-700/20 dark:border-white/10">
             <div className="space-y-2.5">
               <div className="flex items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-sky-600 dark:text-sky-300">
                   <Hand className="w-4 h-4" />
-                  External Experiment • External Ownership Respected
+                  External Web Instrument • Attribution &amp; Link Preserved
                 </span>
                 <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-cream-100 dark:bg-charcoal-800 text-muted">
-                  gesturesynth.org
+                  gesturesynth.com
                 </span>
               </div>
               <h2 className="text-lg font-extrabold text-charcoal-900 dark:text-white">
-                Gesture Synth (gesturesynth.org)
+                Gesture Synth (gesturesynth.com)
               </h2>
               <p className="text-xs text-muted leading-relaxed">
-                Experimental webcam hand-tracked browser synth powered by Google MediaPipe. Terms reserve the external site’s branding and interface; open it directly in a new tab, or use our original Apache-2.0 MediaPipe + Tone.js studio below:
+                External webcam hand-tracked chord synthesizer &amp; theremin (hosted at{' '}
+                <code className="text-[10px]">https://gesturesynth.com/</code>, repository{' '}
+                <code className="text-[10px]">github.com/Ekmand/gesture-synth</code>). Because it carries no standalone permissive license for copying code, SonicForge links and optionally embeds it directly from its origin—alongside SonicForge’s original synth below.
               </p>
             </div>
 
-            <a
-              href="https://gesturesynth.org/"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="w-full py-3 px-4 rounded-2xl bg-cream-100 dark:bg-charcoal-800 hover:bg-champagne-400/20 text-charcoal-900 dark:text-white border border-plum-700/20 dark:border-white/10 text-xs font-extrabold flex items-center justify-center gap-2"
-            >
-              <span>Launch External gesturesynth.org</span>
-              <ExternalLink className="w-4 h-4" />
-            </a>
+            <div className="flex flex-wrap gap-2">
+              <a
+                href="https://gesturesynth.com/"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex-1 min-w-[170px] py-3 px-4 rounded-2xl bg-gradient-to-r from-sky-600 to-indigo-600 hover:from-sky-500 hover:to-indigo-500 text-white text-xs font-extrabold flex items-center justify-center gap-2 shadow-md"
+              >
+                <span>Open gesturesynth.com</span>
+                <ExternalLink className="w-4 h-4" />
+              </a>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setEmbedLoaded(false);
+                  setShowGestureSynthEmbed((v) => !v);
+                }}
+                className="px-4 py-3 rounded-2xl bg-cream-100 dark:bg-charcoal-800 hover:bg-champagne-400/20 text-charcoal-900 dark:text-white border border-plum-700/20 dark:border-white/10 text-xs font-extrabold"
+              >
+                {showGestureSynthEmbed ? 'Hide Embed' : 'Preview Embedded'}
+              </button>
+            </div>
           </div>
         </div>
+
+        {showGestureSynthEmbed && (
+          <div className="glass-panel rounded-3xl overflow-hidden border border-sky-500/30 space-y-0">
+            <div className="px-5 py-3 bg-charcoal-900 text-white flex flex-wrap items-center justify-between gap-2 text-xs border-b border-white/10">
+              <span>
+                Embedded third-party origin: <strong>https://gesturesynth.com/</strong> — if your browser restricts webcam access inside cross-origin frames, use{' '}
+                <a
+                  href="https://gesturesynth.com/"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="underline text-sky-300"
+                >
+                  Open in New Tab
+                </a>
+                .
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowGestureSynthEmbed(false)}
+                className="px-3 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-[11px] font-bold"
+              >
+                Close Preview
+              </button>
+            </div>
+            <div className="relative w-full h-[540px] bg-charcoal-950">
+              {!embedLoaded && (
+                <div className="absolute inset-0 flex items-center justify-center text-xs text-lavender-200 gap-2 pointer-events-none">
+                  <Loader2 className="w-4 h-4 animate-spin text-sky-400" />
+                  <span>Loading https://gesturesynth.com/...</span>
+                </div>
+              )}
+              <iframe
+                src="https://gesturesynth.com/"
+                title="Gesture Synth (External Instrument)"
+                className="w-full h-full border-0"
+                allow="camera; autoplay"
+                onLoad={() => setEmbedLoaded(true)}
+              />
+            </div>
+          </div>
+        )}
 
         {/* Original SonicForge AI Gesture & Touch Web Audio Synth */}
         <div className="glass-panel rounded-3xl p-6 space-y-5">

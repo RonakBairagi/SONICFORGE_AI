@@ -19,16 +19,23 @@ import {
   Loader2,
   AlertCircle,
   Star,
+  Sparkles,
+  Send,
 } from 'lucide-react';
 import { AppShell } from '@/components/layout/AppShell';
 import type { LocalPlaceResult } from '@/lib/places/local-discovery';
 import { formatTime } from '@/lib/utils';
+import {
+  fetchBrowserMapsConfig,
+  InteractivePlacesMap,
+  searchGooglePlacesInBrowser,
+} from '@/components/maps/InteractivePlacesMap';
 
 const SPECIALTY_OPTIONS = [
-  { id: 'all', label: 'All ENT, Audiology & Voice Specialists' },
-  { id: 'ent', label: 'ENT Specialists (Otolaryngologists)' },
-  { id: 'audiologist', label: 'Audiologists & Hearing Care' },
-  { id: 'speech', label: 'Speech & Voice Therapists' },
+  { id: 'all', label: 'All ENT, Audiology & Voice Specialists', query: 'ENT specialist audiologist speech therapist' },
+  { id: 'ent', label: 'ENT Specialists (Otolaryngologists)', query: 'ENT specialist otolaryngologist doctor' },
+  { id: 'audiologist', label: 'Audiologists & Hearing Care', query: 'audiologist hearing clinic' },
+  { id: 'speech', label: 'Speech & Voice Therapists', query: 'speech language pathologist voice therapist' },
 ];
 
 export default function MusicHealthPage() {
@@ -38,7 +45,16 @@ export default function MusicHealthPage() {
   const [timerRunning, setTimerRunning] = useState<boolean>(false);
   const [breakAlertVisible, setBreakAlertVisible] = useState<boolean>(false);
 
+  // Educational Vocal & Hearing Q&A (Gemini)
+  const [healthQuestion, setHealthQuestion] = useState('');
+  const [askingHealth, setAskingHealth] = useState(false);
+  const [healthAnswer, setHealthAnswer] = useState<string | null>(null);
+  const [healthRedFlag, setHealthRedFlag] = useState(false);
+  const [healthMeta, setHealthMeta] = useState<string | null>(null);
+
   // Specialist Finder State
+  const [browserMapsKey, setBrowserMapsKey] = useState<string | null>(null);
+  const [selectedDocId, setSelectedDocId] = useState<string | null>(null);
   const [locationInput, setLocationInput] = useState('');
   const [specialty, setSpecialty] = useState('all');
   const [loading, setLoading] = useState(false);
@@ -47,6 +63,12 @@ export default function MusicHealthPage() {
   const [providerUsed, setProviderUsed] = useState<string | null>(null);
   const [results, setResults] = useState<LocalPlaceResult[]>([]);
   const [hasSearched, setHasSearched] = useState(false);
+
+  useEffect(() => {
+    fetchBrowserMapsConfig().then((cfg) => {
+      setBrowserMapsKey(cfg.browserApiKey);
+    });
+  }, []);
 
   useEffect(() => {
     if (!timerRunning) return;
@@ -70,13 +92,69 @@ export default function MusicHealthPage() {
     setBreakAlertVisible(false);
   };
 
+  const handleAskHealth = async () => {
+    const q = healthQuestion.trim();
+    if (!q || askingHealth) return;
+    setAskingHealth(true);
+    setHealthAnswer(null);
+    setHealthRedFlag(false);
+    setHealthMeta(null);
+
+    try {
+      const res = await fetch('/api/health/ask', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ question: q }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        setHealthAnswer(data.error || 'Unable to answer right now. Please consult a licensed clinician for medical advice.');
+        return;
+      }
+      setHealthAnswer(data.answer);
+      setHealthRedFlag(Boolean(data.redFlagTriggered));
+      setHealthMeta(
+        data.provider === 'gemini'
+          ? `Educational answer via Gemini (${data.modelUsed || 'configured'})`
+          : 'Educational fallback guide (offline-safe)'
+      );
+    } catch {
+      setHealthAnswer('Unable to reach the educational Q&A service right now.');
+    } finally {
+      setAskingHealth(false);
+    }
+  };
+
   const runSpecialistSearch = async (payload: { location?: string; lat?: number; lon?: number }) => {
     setLoading(true);
     setErrorMsg(null);
     setNotice(null);
+    setSelectedDocId(null);
     setHasSearched(true);
 
     try {
+      const specMeta = SPECIALTY_OPTIONS.find((s) => s.id === specialty) || SPECIALTY_OPTIONS[0];
+
+      // 1. Try browser Google Places JS API if GOOGLE_MAPS_BROWSER_KEY is present
+      if (browserMapsKey) {
+        const textQuery = payload.location?.trim()
+          ? `${specMeta.query} in ${payload.location.trim()}`
+          : specMeta.query;
+        const gRes = await searchGooglePlacesInBrowser({
+          apiKey: browserMapsKey,
+          textQuery,
+          lat: payload.lat,
+          lon: payload.lon,
+          categoryLabel: specMeta.label,
+        });
+        if (gRes && gRes.results.length > 0) {
+          setResults(gRes.results);
+          setProviderUsed('Google Places');
+          return;
+        }
+      }
+
+      // 2. Fallback to server-side Places / OpenStreetMap
       const res = await fetch('/api/places/specialists', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -243,6 +321,64 @@ export default function MusicHealthPage() {
           </div>
         </div>
 
+        {/* Educational Vocal & Hearing Q&A (Gemini) */}
+        <div className="glass-panel rounded-3xl p-6 space-y-4 border border-rose-500/20">
+          <div>
+            <h2 className="text-base font-extrabold text-charcoal-900 dark:text-white flex items-center gap-2">
+              <Sparkles className="w-4 h-4 text-champagne-500" />
+              <span>Ask Vocal &amp; Hearing Hygiene Questions (Educational Only)</span>
+            </h2>
+            <p className="text-xs text-muted mt-0.5">
+              Powered by Gemini server-side for educational vocal hygiene and safe listening questions—never diagnoses conditions or prescribes treatment.
+            </p>
+          </div>
+
+          <div className="flex flex-col sm:flex-row gap-2.5">
+            <input
+              type="text"
+              value={healthQuestion}
+              onChange={(e) => setHealthQuestion(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') handleAskHealth();
+              }}
+              placeholder="e.g. How should a beginner warm up gently before singing high notes?"
+              className="flex-1 px-4 py-3 rounded-2xl bg-white/80 dark:bg-charcoal-950/70 border border-plum-700/20 dark:border-white/10 text-xs"
+            />
+            <button
+              type="button"
+              disabled={askingHealth || !healthQuestion.trim()}
+              onClick={handleAskHealth}
+              className="px-5 py-3 rounded-2xl bg-gradient-to-r from-plum-600 to-rose-600 text-white text-xs font-extrabold inline-flex items-center justify-center gap-2 disabled:opacity-50 shrink-0"
+            >
+              {askingHealth ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+              <span>Ask Educational Guide</span>
+            </button>
+          </div>
+
+          {healthAnswer && (
+            <div
+              className={`p-4 rounded-2xl border text-xs leading-relaxed whitespace-pre-wrap space-y-2 ${
+                healthRedFlag
+                  ? 'bg-rose-500/15 border-rose-500/40 text-charcoal-900 dark:text-white'
+                  : 'bg-cream-100/70 dark:bg-charcoal-950/70 border-plum-700/15 dark:border-white/10 text-charcoal-800 dark:text-lavender-100'
+              }`}
+            >
+              {healthRedFlag && (
+                <div className="flex items-center gap-1.5 font-extrabold text-rose-600 dark:text-rose-300">
+                  <ShieldAlert className="w-4 h-4" />
+                  <span>Red-Flag Symptom Notice — Seek Prompt Medical Evaluation</span>
+                </div>
+              )}
+              <div>{healthAnswer}</div>
+              {healthMeta && (
+                <div className="text-[10px] text-muted pt-1 border-t border-white/10">
+                  {healthMeta} • Not a medical diagnosis
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
         {/* Section B: ENT, Audiologist & Voice Specialist Finder */}
         <div className="glass-panel rounded-3xl p-6 space-y-5">
           <div>
@@ -318,12 +454,24 @@ export default function MusicHealthPage() {
             </p>
           )}
 
+          <InteractivePlacesMap
+            apiKey={browserMapsKey}
+            places={results}
+            selectedId={selectedDocId}
+            onSelectPlace={setSelectedDocId}
+          />
+
           {results.length > 0 && (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {results.map((doc) => (
                 <div
                   key={doc.id}
-                  className="p-4 rounded-2xl bg-cream-100/50 dark:bg-charcoal-950/60 border border-plum-700/15 dark:border-white/10 space-y-2 flex flex-col justify-between"
+                  onClick={() => setSelectedDocId(doc.id)}
+                  className={`p-4 rounded-2xl bg-cream-100/50 dark:bg-charcoal-950/60 border space-y-2 flex flex-col justify-between cursor-pointer transition-all ${
+                    selectedDocId === doc.id
+                      ? 'border-champagne-400 ring-1 ring-champagne-400/50'
+                      : 'border-plum-700/15 dark:border-white/10'
+                  }`}
                 >
                   <div className="space-y-1.5">
                     <div className="flex items-start justify-between gap-2">

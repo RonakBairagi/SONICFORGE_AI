@@ -19,6 +19,7 @@ import { saveUserProfile } from '@/lib/firestore-service';
 import type { LearningBookmark } from '@/types';
 import type { LearningVideoItem } from '@/app/api/learning/videos/route';
 import type { VerifiedMusicCourse } from '@/app/api/learning/courses/route';
+import { YouTubeLessonPlayer } from './YouTubeLessonPlayer';
 
 const STARTER_LEARNING_TOPICS = [
   'Learn guitar from the beginning',
@@ -64,7 +65,7 @@ export function MusicLearningHubSections() {
   const [videos, setVideos] = useState<LearningVideoItem[]>([]);
   const [fallbackSearchUrl, setFallbackSearchUrl] = useState<string>('');
   const [videoNotice, setVideoNotice] = useState<string | null>(null);
-  const [activeEmbedId, setActiveEmbedId] = useState<string | null>(null);
+  const [activeVideo, setActiveVideo] = useState<LearningVideoItem | null>(null);
 
   // Course Explorer State
   const [courseQuery, setCourseQuery] = useState('');
@@ -73,6 +74,12 @@ export function MusicLearningHubSections() {
   const [loadingCourses, setLoadingCourses] = useState(false);
   const [courses, setCourses] = useState<VerifiedMusicCourse[]>([]);
   const [courseNotice, setCourseNotice] = useState<string>('');
+  const [geminiGuidance, setGeminiGuidance] = useState<{
+    overview: string;
+    studyTips: string[];
+    suggestedKeywords: string[];
+    modelUsed?: string;
+  } | null>(null);
   const [externalLinks, setExternalLinks] = useState<Array<{ label: string; url: string }>>([]);
 
   // Progress & Bookmarks State
@@ -149,7 +156,7 @@ export function MusicLearningHubSections() {
 
     setLoadingVideos(true);
     setVideoNotice(null);
-    setActiveEmbedId(null);
+    setActiveVideo(null);
     markTopicExplored(q);
 
     try {
@@ -191,6 +198,7 @@ export function MusicLearningHubSections() {
       const data = await res.json();
       setCourses(Array.isArray(data.courses) ? data.courses : []);
       setCourseNotice(data.directoryScopeNotice || '');
+      setGeminiGuidance(data.geminiGuidance || null);
       setExternalLinks(Array.isArray(data.externalDirectoryLinks) ? data.externalDirectoryLinks : []);
     } finally {
       setLoadingCourses(false);
@@ -299,16 +307,13 @@ export function MusicLearningHubSections() {
           </div>
         )}
 
-        {activeEmbedId && (
-          <div className="rounded-2xl overflow-hidden border border-white/10 bg-black aspect-video max-w-2xl">
-            <iframe
-              src={`https://www.youtube.com/embed/${encodeURIComponent(activeEmbedId)}?rel=0`}
-              title="Educational Video Player"
-              className="w-full h-full"
-              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-              allowFullScreen
-            />
-          </div>
+        {activeVideo && (
+          <YouTubeLessonPlayer
+            videoId={activeVideo.videoId}
+            title={activeVideo.title}
+            watchUrl={activeVideo.watchUrl}
+            onClose={() => setActiveVideo(null)}
+          />
         )}
 
         {videos.length > 0 && (
@@ -342,7 +347,7 @@ export function MusicLearningHubSections() {
                     {v.embeddable ? (
                       <button
                         type="button"
-                        onClick={() => setActiveEmbedId(v.videoId)}
+                        onClick={() => setActiveVideo(v)}
                         className="px-2.5 py-1.5 rounded-lg bg-rose-600 text-white text-[11px] font-bold inline-flex items-center gap-1"
                       >
                         <PlayCircle className="w-3.5 h-3.5" />
@@ -461,6 +466,48 @@ export function MusicLearningHubSections() {
           <p className="text-[11px] text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-950/60 p-3 rounded-xl border border-slate-200 dark:border-white/5">
             {courseNotice}
           </p>
+        )}
+
+        {geminiGuidance && (
+          <div className="p-4 rounded-2xl bg-indigo-500/10 border border-indigo-500/25 space-y-2 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-extrabold text-indigo-700 dark:text-indigo-300">
+                Gemini Course Discovery Guide
+              </span>
+              {geminiGuidance.modelUsed && (
+                <span className="text-[10px] font-mono text-indigo-600/80 dark:text-indigo-300/80">
+                  {geminiGuidance.modelUsed}
+                </span>
+              )}
+            </div>
+            <p className="text-slate-700 dark:text-slate-200 leading-relaxed">
+              {geminiGuidance.overview}
+            </p>
+            {geminiGuidance.studyTips.length > 0 && (
+              <ul className="list-disc pl-4 space-y-0.5 text-[11px] text-slate-600 dark:text-slate-300">
+                {geminiGuidance.studyTips.map((tip) => (
+                  <li key={tip}>{tip}</li>
+                ))}
+              </ul>
+            )}
+            {geminiGuidance.suggestedKeywords.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                <span className="text-[10px] font-bold text-slate-500">Suggested searches:</span>
+                {geminiGuidance.suggestedKeywords.map((kw) => (
+                  <button
+                    key={kw}
+                    type="button"
+                    onClick={() => {
+                      setCourseQuery(kw);
+                    }}
+                    className="px-2 py-0.5 rounded-lg bg-white/70 dark:bg-slate-900 border border-indigo-500/20 text-[10px] font-semibold hover:border-indigo-400"
+                  >
+                    {kw}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
         )}
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">

@@ -1,5 +1,12 @@
 import { NextResponse } from 'next/server';
 import { DiagnosticItem } from '@/types';
+import {
+  generateGeminiContent,
+  getConfiguredGeminiModel,
+  getGeminiApiKey,
+} from '@/lib/gemini';
+
+export const dynamic = 'force-dynamic';
 
 export async function GET() {
   const results: DiagnosticItem[] = [];
@@ -230,55 +237,73 @@ export async function GET() {
     }
   }
 
-  // 4. Check Google Gemini Assistant & Lyric API
-  const geminiKey = process.env.GEMINI_API_KEY?.trim();
+  // 4. Check Google Gemini Assistant, Learning & Course Discovery API
+  const geminiKey = getGeminiApiKey();
+  const configuredModel = getConfiguredGeminiModel();
   if (!geminiKey) {
     results.push({
-      service: 'Google Gemini 1.5 Flash API',
+      service: `Google Gemini API (${configuredModel})`,
       status: 'configured',
-      details: 'GEMINI_API_KEY optional. Semantic music intelligence engine is active as copilot fallback.',
+      details:
+        'GEMINI_API_KEY optional. Semantic music & educational fallbacks remain active; configure GEMINI_API_KEY for live Gemini reasoning.',
       lastChecked: now,
     });
   } else {
-    try {
-      const startTime = Date.now();
-      const geminiRes = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${geminiKey}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: [{ parts: [{ text: 'Ping' }] }],
-          }),
-        }
-      );
-      const latency = Date.now() - startTime;
-      if (geminiRes.ok) {
-        results.push({
-          service: 'Google Gemini 1.5 Flash API',
-          status: 'verified',
-          details: 'Official Gemini 1.5 Flash model verified & connected.',
-          latencyMs: latency,
-          lastChecked: now,
-        });
-      } else {
-        results.push({
-          service: 'Google Gemini 1.5 Flash API',
-          status: 'failed',
-          details: `API key rejected with status ${geminiRes.status}. Semantic fallback active.`,
-          lastChecked: now,
-        });
-      }
-    } catch (err: unknown) {
+    const startTime = Date.now();
+    const geminiCheck = await generateGeminiContent({
+      prompt: 'Reply with OK.',
+      maxOutputTokens: 16,
+      temperature: 0,
+      timeoutMs: 8000,
+    });
+    const latency = Date.now() - startTime;
+    if (geminiCheck.ok) {
       results.push({
-        service: 'Google Gemini 1.5 Flash API',
+        service: `Google Gemini API (${geminiCheck.modelUsed || configuredModel})`,
+        status: 'verified',
+        details: `Verified live response via @google/genai (configured: ${configuredModel}, active: ${geminiCheck.modelUsed || configuredModel}).`,
+        latencyMs: latency,
+        lastChecked: now,
+      });
+    } else {
+      results.push({
+        service: `Google Gemini API (${configuredModel})`,
         status: 'failed',
-        details: 'Network error reaching Google Generative Language API. Semantic fallback active.',
-        error: err instanceof Error ? err.message : 'Network error',
+        details: geminiCheck.error || 'Gemini verification did not succeed.',
+        latencyMs: latency,
         lastChecked: now,
       });
     }
   }
+
+  // 5. Check YouTube Data API v3 Configuration
+  const ytKey = (
+    process.env.YOUTUBE_DATA_API_KEY ||
+    process.env.YOUTUBE_API_KEY ||
+    process.env.GOOGLE_YOUTUBE_API_KEY
+  )?.trim();
+  results.push({
+    service: 'YouTube Data API v3',
+    status: ytKey ? 'configured' : 'missing',
+    details: ytKey
+      ? 'YOUTUBE_DATA_API_KEY present server-side for Music Learning Hub video retrieval.'
+      : 'YOUTUBE_DATA_API_KEY is not configured; YouTube external search link fallback active.',
+    lastChecked: now,
+  });
+
+  // 6. Check Google Maps Browser Key Configuration
+  const mapsBrowserKey = (
+    process.env.GOOGLE_MAPS_BROWSER_KEY ||
+    process.env.NEXT_PUBLIC_GOOGLE_MAPS_BROWSER_KEY
+  )?.trim();
+  results.push({
+    service: 'Google Maps Platform (Browser Key)',
+    status: mapsBrowserKey ? 'configured' : 'missing',
+    details: mapsBrowserKey
+      ? 'GOOGLE_MAPS_BROWSER_KEY present for interactive Maps & Places discovery (restrict via HTTP referrers in Google Cloud Console).'
+      : 'GOOGLE_MAPS_BROWSER_KEY not configured; OpenStreetMap directory fallback active.',
+    lastChecked: now,
+  });
 
   return NextResponse.json({
     timestamp: now,

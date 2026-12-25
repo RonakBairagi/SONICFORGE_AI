@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   MapPin,
   Search,
@@ -13,9 +13,15 @@ import {
   Loader2,
   AlertCircle,
   Music2,
+  Sparkles,
 } from 'lucide-react';
 import { AppShell } from '@/components/layout/AppShell';
 import type { LocalPlaceResult } from '@/lib/places/local-discovery';
+import {
+  fetchBrowserMapsConfig,
+  InteractivePlacesMap,
+  searchGooglePlacesInBrowser,
+} from '@/components/maps/InteractivePlacesMap';
 
 const PREFERENCES = [
   { id: 'all', label: 'All Singing & Music Academies' },
@@ -25,9 +31,23 @@ const PREFERENCES = [
   { id: 'coaching', label: 'Vocal Coaching' },
 ];
 
+const PREFERENCE_QUERIES: Record<string, string> = {
+  all: 'singing classes and music academy',
+  beginner: 'beginner singing lessons vocal academy',
+  classical: 'Indian classical vocal training music school',
+  contemporary: 'contemporary singing vocal coach',
+  coaching: 'vocal coach voice training',
+};
+
 export default function VocalClassFinderPage() {
   const [locationInput, setLocationInput] = useState('');
   const [preference, setPreference] = useState('all');
+  const [assistInput, setAssistInput] = useState('');
+  const [assistLoading, setAssistLoading] = useState(false);
+  const [assistNote, setAssistNote] = useState<string | null>(null);
+
+  const [browserMapsKey, setBrowserMapsKey] = useState<string | null>(null);
+  const [selectedPlaceId, setSelectedPlaceId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -36,19 +56,60 @@ export default function VocalClassFinderPage() {
   const [results, setResults] = useState<LocalPlaceResult[]>([]);
   const [hasSearched, setHasSearched] = useState(false);
 
-  const runSearch = async (payload: { location?: string; lat?: number; lon?: number }) => {
+  useEffect(() => {
+    fetchBrowserMapsConfig().then((cfg) => {
+      setBrowserMapsKey(cfg.browserApiKey);
+    });
+  }, []);
+
+  const runSearch = async (payload: {
+    location?: string;
+    lat?: number;
+    lon?: number;
+    prefOverride?: string;
+    customGoogleQuery?: string;
+  }) => {
+    const activePref = payload.prefOverride || preference;
     setLoading(true);
     setErrorMsg(null);
     setNotice(null);
+    setSelectedPlaceId(null);
     setHasSearched(true);
 
     try {
+      // 1. If GOOGLE_MAPS_BROWSER_KEY is configured, try browser Google Places JS API first
+      if (browserMapsKey) {
+        const textQuery =
+          payload.customGoogleQuery ||
+          (payload.location?.trim()
+            ? `${PREFERENCE_QUERIES[activePref] || PREFERENCE_QUERIES.all} in ${payload.location.trim()}`
+            : PREFERENCE_QUERIES[activePref] || PREFERENCE_QUERIES.all);
+
+        const gRes = await searchGooglePlacesInBrowser({
+          apiKey: browserMapsKey,
+          textQuery,
+          lat: payload.lat,
+          lon: payload.lon,
+          categoryLabel: 'Vocal / Music Academy',
+        });
+
+        if (gRes && gRes.results.length > 0) {
+          setResults(gRes.results);
+          setProviderUsed('Google Places');
+          setResolvedLocation(payload.location?.trim() || 'Shared Coordinates');
+          return;
+        }
+      }
+
+      // 2. Fallback to server-side Google Places (if GOOGLE_PLACES_API_KEY) or OpenStreetMap
       const res = await fetch('/api/places/vocal-classes', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          ...payload,
-          preference,
+          location: payload.location,
+          lat: payload.lat,
+          lon: payload.lon,
+          preference: activePref,
         }),
       });
       const data = await res.json();
@@ -64,6 +125,45 @@ export default function VocalClassFinderPage() {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to search nearby vocal classes.');
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleGeminiAssist = async () => {
+    const q = assistInput.trim();
+    if (!q && !locationInput.trim()) return;
+    setAssistLoading(true);
+    setAssistNote(null);
+    try {
+      const res = await fetch('/api/places/assist', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          naturalQuery: q,
+          location: locationInput.trim(),
+          preference,
+        }),
+      });
+      const data = await res.json();
+      if (data.ok) {
+        const nextLoc = data.extractedLocation || locationInput.trim();
+        const nextPref = data.suggestedPreference || preference;
+        if (nextLoc) setLocationInput(nextLoc);
+        if (nextPref) setPreference(nextPref);
+        if (data.searchAdvice) setAssistNote(data.searchAdvice);
+        if (nextLoc) {
+          await runSearch({
+            location: nextLoc,
+            prefOverride: nextPref,
+            customGoogleQuery: data.googlePlacesQuery
+              ? `${data.googlePlacesQuery} in ${nextLoc}`
+              : undefined,
+          });
+        }
+      }
+    } catch {
+      setAssistNote('Search assistant temporarily unavailable; use the manual location search below.');
+    } finally {
+      setAssistLoading(false);
     }
   };
 
@@ -104,18 +204,52 @@ export default function VocalClassFinderPage() {
           <div className="relative z-10 max-w-3xl space-y-2.5">
             <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-champagne-400/15 border border-champagne-400/30 text-champagne-700 dark:text-champagne-300 text-xs font-bold">
               <MapPin className="w-3.5 h-3.5" />
-              Offline Learning Directory • Zero Fabricated Reviews
+              Interactive Map &amp; Academy Directory • Zero Fabricated Reviews
             </span>
             <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-charcoal-900 dark:text-white">
               Vocal Class Finder
             </h1>
             <p className="text-sm text-muted leading-relaxed">
-              Discover nearby singing teachers, vocal coaches, and music academies for in-person lessons. Enter your city manually or opt in to share your location—reviews and contacts are displayed strictly from their verified source.
+              Discover nearby singing teachers, vocal coaches, and music academies on an interactive map. Enter your city manually or opt in to share your location—reviews and contacts are shown strictly from their source.
             </p>
           </div>
         </div>
 
-        {/* Search Panel */}
+        {/* Optional Gemini Search Intent Helper */}
+        <div className="glass-panel rounded-3xl p-5 space-y-3 border border-champagne-400/20">
+          <div className="flex items-center gap-2 text-xs font-extrabold text-charcoal-900 dark:text-white">
+            <Sparkles className="w-4 h-4 text-champagne-500" />
+            <span>Describe What You Want to Learn (Gemini Search Helper)</span>
+          </div>
+          <div className="flex flex-col sm:flex-row gap-2.5">
+            <input
+              type="text"
+              value={assistInput}
+              onChange={(e) => setAssistInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') handleGeminiAssist();
+              }}
+              placeholder='e.g. "I am a beginner looking for Hindustani classical singing classes near Salt Lake Kolkata"'
+              className="flex-1 px-4 py-2.5 rounded-2xl bg-white/80 dark:bg-charcoal-950/70 border border-plum-700/20 dark:border-white/10 text-xs text-charcoal-900 dark:text-white"
+            />
+            <button
+              type="button"
+              disabled={assistLoading || (!assistInput.trim() && !locationInput.trim())}
+              onClick={handleGeminiAssist}
+              className="px-4 py-2.5 rounded-2xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 disabled:opacity-50 shrink-0"
+            >
+              {assistLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+              <span>Understand &amp; Search</span>
+            </button>
+          </div>
+          {assistNote && (
+            <p className="text-[11px] text-charcoal-800 dark:text-lavender-200 bg-indigo-500/10 border border-indigo-500/20 p-3 rounded-xl leading-relaxed">
+              {assistNote}
+            </p>
+          )}
+        </div>
+
+        {/* Location Search Panel */}
         <div className="glass-panel rounded-3xl p-6 space-y-4">
           <div className="flex flex-col md:flex-row gap-3">
             <input
@@ -183,6 +317,14 @@ export default function VocalClassFinderPage() {
           )}
         </div>
 
+        {/* Embedded Google Map */}
+        <InteractivePlacesMap
+          apiKey={browserMapsKey}
+          places={results}
+          selectedId={selectedPlaceId}
+          onSelectPlace={setSelectedPlaceId}
+        />
+
         {/* Results Grid */}
         {loading ? (
           <div className="glass-panel rounded-3xl p-10 text-center space-y-2">
@@ -196,97 +338,103 @@ export default function VocalClassFinderPage() {
               No listed singing classes found within 12 km of that point
             </p>
             <p className="text-xs text-muted max-w-md mx-auto">
-              OpenStreetMap community listings may be sparse in smaller areas. Try searching the broader city name or configuring Google Places on the server.
+              Directory coverage varies by area. Try searching your broader city name or enabling Places API (New) on your Google Maps key.
             </p>
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {results.map((item) => (
-              <div
-                key={item.id}
-                className="glass-panel rounded-3xl p-5 space-y-3 flex flex-col justify-between"
-              >
-                <div className="space-y-2">
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <h2 className="text-sm font-extrabold text-charcoal-900 dark:text-white">
-                        {item.name}
-                      </h2>
-                      <p className="text-[11px] font-semibold text-champagne-600 dark:text-champagne-300 capitalize">
-                        {item.categoryLabel}
-                      </p>
+            {results.map((item) => {
+              const isSelected = selectedPlaceId === item.id;
+              return (
+                <div
+                  key={item.id}
+                  onClick={() => setSelectedPlaceId(item.id)}
+                  className={`glass-panel rounded-3xl p-5 space-y-3 flex flex-col justify-between cursor-pointer transition-all ${
+                    isSelected ? 'border-champagne-400 ring-1 ring-champagne-400/50' : ''
+                  }`}
+                >
+                  <div className="space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <h2 className="text-sm font-extrabold text-charcoal-900 dark:text-white">
+                          {item.name}
+                        </h2>
+                        <p className="text-[11px] font-semibold text-champagne-600 dark:text-champagne-300 capitalize">
+                          {item.categoryLabel}
+                        </p>
+                      </div>
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-cream-100 dark:bg-charcoal-800 text-muted shrink-0">
+                        Source: {providerUsed || item.source}
+                      </span>
                     </div>
-                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-cream-100 dark:bg-charcoal-800 text-muted shrink-0">
-                      Source: {providerUsed || item.source}
-                    </span>
-                  </div>
 
-                  <p className="text-xs text-muted flex items-start gap-1.5">
-                    <MapPin className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                    <span>
-                      {item.address}
-                      {typeof item.distanceKm === 'number' ? ` (${item.distanceKm} km away)` : ''}
-                    </span>
-                  </p>
-
-                  {typeof item.rating === 'number' && (
-                    <p className="text-xs font-bold text-amber-500 flex items-center gap-1">
-                      <Star className="w-3.5 h-3.5 fill-amber-400" />
+                    <p className="text-xs text-muted flex items-start gap-1.5">
+                      <MapPin className="w-3.5 h-3.5 shrink-0 mt-0.5" />
                       <span>
-                        {item.rating.toFixed(1)}
-                        {item.reviewCount ? ` (${item.reviewCount} reviews)` : ''} •{' '}
-                        {item.ratingSource}
+                        {item.address}
+                        {typeof item.distanceKm === 'number' ? ` (${item.distanceKm} km away)` : ''}
                       </span>
                     </p>
-                  )}
 
-                  {item.openingHours && (
-                    <p className="text-[11px] text-muted flex items-center gap-1.5">
-                      <Clock className="w-3.5 h-3.5 shrink-0" />
-                      <span>{item.openingHours}</span>
-                    </p>
-                  )}
+                    {typeof item.rating === 'number' && (
+                      <p className="text-xs font-bold text-amber-500 flex items-center gap-1">
+                        <Star className="w-3.5 h-3.5 fill-amber-400" />
+                        <span>
+                          {item.rating.toFixed(1)}
+                          {item.reviewCount ? ` (${item.reviewCount} reviews)` : ''} •{' '}
+                          {item.ratingSource}
+                        </span>
+                      </p>
+                    )}
 
-                  {item.phone && (
-                    <p className="text-[11px] text-muted flex items-center gap-1.5">
-                      <Phone className="w-3.5 h-3.5 shrink-0" />
-                      <a href={`tel:${item.phone}`} className="hover:underline font-mono">
-                        {item.phone}
+                    {item.openingHours && (
+                      <p className="text-[11px] text-muted flex items-center gap-1.5">
+                        <Clock className="w-3.5 h-3.5 shrink-0" />
+                        <span>{item.openingHours}</span>
+                      </p>
+                    )}
+
+                    {item.phone && (
+                      <p className="text-[11px] text-muted flex items-center gap-1.5">
+                        <Phone className="w-3.5 h-3.5 shrink-0" />
+                        <a href={`tel:${item.phone}`} className="hover:underline font-mono">
+                          {item.phone}
+                        </a>
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-plum-700/15 dark:border-white/10 text-xs">
+                    {item.website ? (
+                      <a
+                        href={item.website}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="font-bold text-champagne-600 dark:text-champagne-300 inline-flex items-center gap-1 hover:underline"
+                      >
+                        <Globe className="w-3.5 h-3.5" />
+                        <span>Official Website</span>
+                        <ExternalLink className="w-3 h-3" />
                       </a>
-                    </p>
-                  )}
-                </div>
+                    ) : (
+                      <span className="text-[11px] text-muted italic">
+                        Contact listed academy directly for current fees
+                      </span>
+                    )}
 
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-plum-700/15 dark:border-white/10 text-xs">
-                  {item.website ? (
                     <a
-                      href={item.website}
+                      href={item.mapUrl}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="font-bold text-champagne-600 dark:text-champagne-300 inline-flex items-center gap-1 hover:underline"
+                      className="px-3 py-1.5 rounded-xl bg-champagne-500/20 text-champagne-700 dark:text-champagne-300 font-bold text-[11px] inline-flex items-center gap-1"
                     >
-                      <Globe className="w-3.5 h-3.5" />
-                      <span>Official Website</span>
+                      <span>Open Map &amp; Directions</span>
                       <ExternalLink className="w-3 h-3" />
                     </a>
-                  ) : (
-                    <span className="text-[11px] text-muted italic">
-                      Website not listed in public entry
-                    </span>
-                  )}
-
-                  <a
-                    href={item.mapUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="px-3 py-1.5 rounded-xl bg-champagne-500/20 text-champagne-700 dark:text-champagne-300 font-bold text-[11px] inline-flex items-center gap-1"
-                  >
-                    <span>Open Map &amp; Directions</span>
-                    <ExternalLink className="w-3 h-3" />
-                  </a>
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>

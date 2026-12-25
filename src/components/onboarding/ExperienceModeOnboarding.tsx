@@ -16,37 +16,37 @@ export const EXPERIENCE_MODE_META: Record<
 > = {
   beginner: {
     title: 'Beginner',
-    subtitle: 'Learning music from the basics',
+    subtitle: 'Starting your musical journey & learning core basics',
     description:
-      'Prioritises Harmonium, Instrument Tuner, Pitch Coach, Rhythm Practice, Learning Hub videos/courses, Virtual Instruments, and Wellbeing listening.',
+      'For people starting their music journey, exploring instruments, learning basic musical concepts, or enjoying accessible music-creation tools.',
     highlights: [
-      'Music Learning Hub & Video Guides',
-      'Sonic Harmonium & Rhythm Practice',
-      'Vocal Class Finder & Pitch Coach',
+      'AI Music Studio & Songwriting',
+      'SonicTune Tuner & Sonic Harmonium',
+      'Basic Pitch Coaching & Rhythm Practice',
     ],
     icon: GraduationCap,
   },
   intermediate: {
     title: 'Intermediate',
-    subtitle: 'Developing skills & creating music',
+    subtitle: 'Practising independently & deepening theory & chords',
     description:
-      'Balances theory & instrument practice with arrangement in Sonic Loop Lab, AI Music Studio songwriting, stem practice, and starter mastering.',
+      'For learners who understand basic musical concepts and want to improve their skills, explore chords and scales, and learn with guided lessons.',
     highlights: [
-      'Chords, Scales & Structured Practice',
-      'Sonic Loop Lab & AI Music Studio',
-      'Introductory Mastering & Stems',
+      'Instrument Tuning, Harmonium & Taal',
+      'Pitch Coaching, Chords & Scale Explorer',
+      'Music Learning Hub (YouTube) & Virtual Instruments',
     ],
     icon: Sliders,
   },
   professional: {
-    title: 'Professional',
-    subtitle: 'Full production & audio workflow',
+    title: 'Advanced',
+    subtitle: 'Full multi-track production, stems, mastering & SonicPod',
     description:
-      'Places AI Music Studio, Sound Effects Studio, Neural Stem Lab, Sonic Loop Lab, and Sonic Mastering Suite up front while keeping Wellbeing & SonicPod handy.',
+      'For experienced musicians, producers, singers, and creators seeking full production, stem separation, DSP mastering, and personalised listening.',
     highlights: [
-      'AI Music Studio & Foley SFX',
-      'Neural Stem Lab & Loop Mixer',
-      'Sonic Mastering Suite (DSP + WAV)',
+      'AI Music Studio, Custom Lyrics & SFX',
+      'Neural Stem Lab, Loop Lab & Mastering Suite',
+      'Wellbeing Companion & SonicPod Companion',
     ],
     icon: Disc3,
   },
