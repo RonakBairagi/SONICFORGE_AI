@@ -31,7 +31,8 @@ export interface StudioToolItem {
     | 'heart_pulse'
     | 'heart_handshake'
     | 'cpu'
-    | 'bot';
+    | 'bot'
+    | 'clapperboard';
   /** Order of relevance for primary dashboard modes; non-listed tools appear inside Explore More. */
   featuredIn: ExperienceLevel[];
   tags: DisplayExperienceTag[];
@@ -179,6 +180,18 @@ export const STUDIO_TOOLS: StudioToolItem[] = [
     iconKey: 'sliders',
     featuredIn: ['professional'],
     tags: ['advanced'],
+    category: 'Create & Produce',
+  },
+  {
+    id: 'video-creator',
+    title: 'SonicForge AI Video Creator',
+    desc: 'Turn vocal or instrumental recordings into synced lyric music videos using Whisper, Unsplash, and FFmpeg MP4 export.',
+    href: '/video-creator',
+    badge: 'Video',
+    color: 'from-plum-600 to-amber-500',
+    iconKey: 'clapperboard',
+    featuredIn: ['beginner', 'intermediate', 'professional'],
+    tags: ['beginner', 'intermediate', 'advanced'],
     category: 'Create & Produce',
   },
   {

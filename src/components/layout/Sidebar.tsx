@@ -29,6 +29,7 @@ import {
   MapPin,
   HeartPulse,
   Gamepad2,
+  Clapperboard,
 } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { useTheme } from '@/context/ThemeContext';
@@ -65,6 +66,7 @@ export const NAV_GROUPS: NavGroup[] = [
       { name: 'Neural Stem Lab', href: '/stems', icon: Disc3, badge: 'Stems' },
       { name: 'Sonic Loop Lab', href: '/loop-lab', icon: Layers, badge: 'Mixer' },
       { name: 'Mastering Suite', href: '/mastering', icon: SlidersHorizontal, badge: 'DSP' },
+      { name: 'AI Video Creator', href: '/video-creator', icon: Clapperboard, badge: 'Video' },
     ],
   },
   {

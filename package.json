@@ -6,6 +6,8 @@
   "private": true,
   "main": "desktop/main.cjs",
   "scripts": {
+    "postinstall": "node scripts/sync-ffmpeg-assets.cjs",
+    "prebuild": "node scripts/sync-ffmpeg-assets.cjs",
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
@@ -19,8 +21,12 @@
     "desktop:dist:linux": "npm run desktop:icons && npm run desktop:prepare && npx electron-builder --linux --publish never"
   },
   "dependencies": {
+    "@ffmpeg/core": "^0.13.0",
+    "@ffmpeg/ffmpeg": "^0.13.0",
+    "@ffmpeg/util": "^0.13.0",
     "@google/genai": "^3.12.0",
     "@gradio/client": "^2.8.0",
+    "@huggingface/transformers": "^4.3.2",
     "@mediapipe/tasks-vision": "^1.5.0",
     "@types/qrcode": "^1.5.6",
     "clsx": "^2.1.1",

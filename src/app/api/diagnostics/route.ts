@@ -305,6 +305,18 @@ export async function GET() {
     lastChecked: now,
   });
 
+  // 7. Check Video Creator Unsplash Key Configuration (non-secret presence check)
+  const unsplashKey = process.env.UNSPLASH_ACCESS_KEY?.trim();
+  const hasUnsplash = Boolean(unsplashKey && !unsplashKey.startsWith('your_') && unsplashKey.length > 8);
+  results.push({
+    service: 'AI Video Creator (Unsplash & Browser FFmpeg)',
+    status: hasUnsplash ? 'configured' : 'missing',
+    details: hasUnsplash
+      ? 'UNSPLASH_ACCESS_KEY present server-side; local FFmpeg.wasm & Whisper ONNX active.'
+      : 'UNSPLASH_ACCESS_KEY not configured; local image/video clip uploads, ambient canvas, and MP4 export remain active.',
+    lastChecked: now,
+  });
+
   return NextResponse.json({
     timestamp: now,
     results,

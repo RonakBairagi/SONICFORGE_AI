@@ -18,6 +18,7 @@ import {
   HeartHandshake,
   Cpu,
   BotMessageSquare,
+  Clapperboard,
 } from 'lucide-react';
 import type { StudioToolItem } from '@/lib/tool-catalog';
 
@@ -59,6 +60,8 @@ export function ToolIcon({
       return <HeartHandshake className={className} />;
     case 'cpu':
       return <Cpu className={className} />;
+    case 'clapperboard':
+      return <Clapperboard className={className} />;
     case 'bot':
     default:
       return <BotMessageSquare className={className} />;

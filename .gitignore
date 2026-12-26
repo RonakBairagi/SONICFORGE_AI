@@ -44,6 +44,10 @@ local-stem-server/.venv/
 local-stem-server/venv/
 *.pyc
 
+# Synced FFmpeg.wasm & Transformers.js browser assets (re-created by postinstall/prebuild)
+/public/ffmpeg/
+/public/transformers/
+
 # Desktop App Build Staging & Installers (regenerated locally or in CI)
 /desktop-dist/
 /release-builds/

@@ -27,6 +27,7 @@ const CLOUD_RELAY_PREFIXES = [
   '/api/stems/status',
   '/api/stems/download',
   '/api/stems/link',
+  '/api/video-creator/',
 ];
 
 function shouldRelayToCloud(urlPath) {
