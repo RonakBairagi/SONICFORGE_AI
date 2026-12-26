@@ -1,9 +1,13 @@
+import { getEditingStylePreset } from './effects-library';
 import type {
   AudioAnalysisSummary,
+  EditingStyleId,
   GeminiVideoPlan,
+  KenBurnsMotion,
   LyricSegment,
   SceneTransitionType,
   UnsplashPhotoAsset,
+  VisualEffectId,
   VisualScene,
   WordTiming,
 } from './types';
@@ -362,11 +366,11 @@ export function buildAutoArrangedScenes(params: {
   analysis?: AudioAnalysisSummary | null;
   photos?: UnsplashPhotoAsset[];
   existingUserMedia?: VisualScene[];
+  editingStyle?: EditingStyleId;
 }): VisualScene[] {
   const durationSec = Math.max(2, roundTime(params.durationSec));
   const palette: [string, string, string] = params.plan?.colorPalette || ['#1e1b4b', '#312e81', '#0f172a'];
-  const transition: SceneTransitionType = params.plan?.recommendedTransition || 'crossfade';
-  const kenBurnsOrder: VisualScene['kenBurns'][] = ['zoom-in', 'pan-right', 'zoom-out', 'pan-left'];
+  const stylePreset = getEditingStylePreset(params.editingStyle || params.plan?.editingStyle);
 
   // Gather candidate visual slots from uploaded media + selected/fetched Unsplash photos
   const userClips = (params.existingUserMedia || []).filter(
@@ -378,15 +382,36 @@ export function buildAutoArrangedScenes(params: {
     params.plan && params.plan.scenePlan.length > 0
       ? params.plan.scenePlan
       : params.analysis && params.analysis.sections.length > 0
-      ? params.analysis.sections.map((sec, idx) => ({
-          sectionLabel: sec.label,
-          startSec: sec.startSec,
-          endSec: sec.endSec,
-          visualConcept: `${sec.energyLevel} energy visual scene ${idx + 1}`,
-          searchQuery: 'cinematic moody lighting landscape',
-          kenBurns: kenBurnsOrder[idx % kenBurnsOrder.length],
-          overlayDim: sec.energyLevel === 'high' ? 0.28 : 0.4,
-        }))
+      ? params.analysis.sections.map((sec, idx) => {
+          const isHigh = sec.energyLevel === 'high';
+          const transitionIn: SceneTransitionType =
+            idx === 0
+              ? 'fade-black'
+              : stylePreset.transitions[idx % stylePreset.transitions.length];
+          const kenBurns: KenBurnsMotion = isHigh && stylePreset.defaultBeatReactive
+            ? 'beat-pulse'
+            : stylePreset.motions[idx % stylePreset.motions.length];
+          const visualEffect: VisualEffectId =
+            stylePreset.treatments[idx % stylePreset.treatments.length];
+
+          return {
+            sectionLabel: sec.label,
+            startSec: sec.startSec,
+            endSec: sec.endSec,
+            visualConcept: `${sec.energyLevel} energy visual scene ${idx + 1}`,
+            searchQuery: 'cinematic moody lighting landscape',
+            transitionIn,
+            transitionDurationSec: transitionIn === 'cut' ? 0 : 0.7,
+            kenBurns,
+            motionIntensity: isHigh ? 0.85 : 0.62,
+            visualEffect,
+            effectIntensity: isHigh ? 0.75 : 0.58,
+            vignetteStrength: isHigh ? 0.34 : 0.46,
+            beatReactive: isHigh && stylePreset.defaultBeatReactive,
+            overlayDim: isHigh ? 0.28 : 0.4,
+            reason: `${stylePreset.label} progression (${kenBurns}, ${visualEffect})`,
+          };
+        })
       : [
           {
             sectionLabel: 'Main Scene',
@@ -394,8 +419,16 @@ export function buildAutoArrangedScenes(params: {
             endSec: durationSec,
             visualConcept: 'Atmospheric backdrop',
             searchQuery: 'cinematic studio light',
-            kenBurns: 'zoom-in' as const,
+            transitionIn: 'fade-black' as const,
+            transitionDurationSec: 0.7,
+            kenBurns: stylePreset.motions[0] || ('zoom-in' as const),
+            motionIntensity: 0.65,
+            visualEffect: stylePreset.treatments[0] || ('cinematic-teal-amber' as const),
+            effectIntensity: 0.6,
+            vignetteStrength: 0.42,
+            beatReactive: false,
             overlayDim: 0.36,
+            reason: `${stylePreset.label} opening frame`,
           },
         ];
 
@@ -408,6 +441,9 @@ export function buildAutoArrangedScenes(params: {
     // Interleave user media first when provided, then Unsplash photos, else atmospheric gradient
     const userItem = idx < userClips.length ? userClips[idx] : undefined;
     const photoItem = !userItem && photos.length > 0 ? photos[idx % photos.length] : undefined;
+    const transDur = bucket.transitionIn === 'cut'
+      ? 0
+      : Math.min(bucket.transitionDurationSec || 0.75, (safeEnd - startSec) * 0.25);
 
     if (userItem) {
       return {
@@ -416,9 +452,15 @@ export function buildAutoArrangedScenes(params: {
         title: userItem.title || bucket.sectionLabel,
         startSec,
         endSec: safeEnd,
-        transitionIn: idx === 0 ? 'cut' : transition,
-        transitionDurationSec: idx === 0 ? 0 : Math.min(0.85, (safeEnd - startSec) * 0.25),
-        kenBurns: bucket.kenBurns || kenBurnsOrder[idx % kenBurnsOrder.length],
+        transitionIn: bucket.transitionIn,
+        transitionDurationSec: transDur,
+        kenBurns: bucket.kenBurns,
+        motionIntensity: bucket.motionIntensity,
+        visualEffect: bucket.visualEffect,
+        effectIntensity: bucket.effectIntensity,
+        vignetteStrength: bucket.vignetteStrength,
+        beatReactive: bucket.beatReactive,
+        aiReason: bucket.reason,
         overlayDim: bucket.overlayDim ?? 0.34,
       };
     }
@@ -434,9 +476,15 @@ export function buildAutoArrangedScenes(params: {
         previewUrl: photoItem.previewUrl,
         naturalWidth: photoItem.width,
         naturalHeight: photoItem.height,
-        transitionIn: idx === 0 ? 'cut' : transition,
-        transitionDurationSec: idx === 0 ? 0 : Math.min(0.85, (safeEnd - startSec) * 0.25),
-        kenBurns: bucket.kenBurns || kenBurnsOrder[idx % kenBurnsOrder.length],
+        transitionIn: bucket.transitionIn,
+        transitionDurationSec: transDur,
+        kenBurns: bucket.kenBurns,
+        motionIntensity: bucket.motionIntensity,
+        visualEffect: bucket.visualEffect,
+        effectIntensity: bucket.effectIntensity,
+        vignetteStrength: bucket.vignetteStrength,
+        beatReactive: bucket.beatReactive,
+        aiReason: bucket.reason,
         overlayDim: bucket.overlayDim ?? 0.36,
         gradientColors: palette,
         unsplashMeta: {
@@ -457,9 +505,15 @@ export function buildAutoArrangedScenes(params: {
       title: `${bucket.sectionLabel} (Ambient Canvas)`,
       startSec,
       endSec: safeEnd,
-      transitionIn: idx === 0 ? 'cut' : transition,
-      transitionDurationSec: idx === 0 ? 0 : Math.min(0.8, (safeEnd - startSec) * 0.25),
-      kenBurns: bucket.kenBurns || 'zoom-in',
+      transitionIn: bucket.transitionIn,
+      transitionDurationSec: transDur,
+      kenBurns: bucket.kenBurns,
+      motionIntensity: bucket.motionIntensity,
+      visualEffect: bucket.visualEffect,
+      effectIntensity: bucket.effectIntensity,
+      vignetteStrength: bucket.vignetteStrength,
+      beatReactive: bucket.beatReactive,
+      aiReason: bucket.reason,
       overlayDim: bucket.overlayDim ?? 0.25,
       gradientColors: palette,
     };

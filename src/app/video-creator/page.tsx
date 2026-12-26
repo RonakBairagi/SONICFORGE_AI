@@ -22,6 +22,7 @@ import { AppShell } from '@/components/layout/AppShell';
 import { WaveformVisualizer } from '@/components/audio/WaveformVisualizer';
 import { useToast } from '@/context/ToastContext';
 import { getCaptionPreset } from '@/lib/video-creator/caption-styles';
+import { EDITING_STYLE_LIST } from '@/lib/video-creator/effects-library';
 import {
   analyzeAudioBufferForVideo,
   decodeAudioFileToBuffer,
@@ -41,9 +42,11 @@ import { exportMusicVideoMp4 } from '@/lib/video-creator/ffmpeg-exporter';
 import type {
   AudioAnalysisSummary,
   CaptionStyleConfig,
+  EditingStyleId,
   ExportProgressState,
   GeminiVideoPlan,
   LyricSegment,
+  TitleCardConfig,
   UnsplashPhotoAsset,
   VideoAspectRatio,
   VisualScene,
@@ -74,6 +77,14 @@ export default function VideoCreatorPage() {
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('lyrics');
   const [aspectRatio, setAspectRatio] = useState<VideoAspectRatio>('16:9');
   const [fps, setFps] = useState<24 | 30>(24);
+  const [editingStyle, setEditingStyle] = useState<EditingStyleId>('cinematic');
+
+  const [titleCard, setTitleCard] = useState<TitleCardConfig>({
+    enabled: true,
+    title: '',
+    artist: '',
+    durationSec: 4.0,
+  });
 
   const [currentTimeSec, setCurrentTimeSec] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
@@ -82,6 +93,7 @@ export default function VideoCreatorPage() {
   const [isTranscribing, setIsTranscribing] = useState(false);
   const [whisperProgress, setWhisperProgress] = useState<WhisperProgressUpdate | null>(null);
   const [whisperEngineLabel, setWhisperEngineLabel] = useState<string | null>(null);
+  const [whisperError, setWhisperError] = useState<string | null>(null);
 
   const [preferredMood, setPreferredMood] = useState('');
   const [creativeDirection, setCreativeDirection] = useState('');
@@ -103,6 +115,8 @@ export default function VideoCreatorPage() {
 
   const audioElRef = useRef<HTMLAudioElement | null>(null);
   const exportAbortRef = useRef<AbortController | null>(null);
+  const whisperAbortRef = useRef<AbortController | null>(null);
+  const isTranscribingRef = useRef(false);
   const createdObjectUrlsRef = useRef<Set<string>>(new Set());
 
   const trackObjectUrl = useCallback((url: string) => {
@@ -119,12 +133,15 @@ export default function VideoCreatorPage() {
   useEffect(() => {
     return () => {
       exportAbortRef.current?.abort();
+      whisperAbortRef.current?.abort();
       revokeAllTrackedUrls();
     };
   }, [revokeAllTrackedUrls]);
 
   const handleResetProject = () => {
     exportAbortRef.current?.abort();
+    whisperAbortRef.current?.abort();
+    isTranscribingRef.current = false;
     if (audioElRef.current) {
       audioElRef.current.pause();
       audioElRef.current.currentTime = 0;
@@ -137,7 +154,10 @@ export default function VideoCreatorPage() {
     setIsPlaying(false);
     setCurrentTimeSec(0);
     setSegments([]);
+    setIsTranscribing(false);
+    setWhisperProgress(null);
     setWhisperEngineLabel(null);
+    setWhisperError(null);
     setVideoPlan(null);
     setScenes([]);
     setExportedVideoUrl(null);
@@ -166,11 +186,17 @@ export default function VideoCreatorPage() {
       setAudioUrl(objUrl);
       setAudioBuffer(decoded);
       setAnalysis(summary);
+      setTitleCard({
+        enabled: true,
+        title: file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim(),
+        artist: 'SonicForge Creator',
+        durationSec: Math.min(4.2, Math.max(2.0, summary.durationSec * 0.25)),
+      });
 
-      // Initialize default mood-adaptive ambient storyboard covering full duration cleanly
       const initialScenes = buildAutoArrangedScenes({
         durationSec: summary.durationSec,
         analysis: summary,
+        editingStyle,
       });
       setScenes(initialScenes);
 
@@ -218,10 +244,16 @@ export default function VideoCreatorPage() {
   };
 
   const handleRunWhisper = async (languageHint: string, engineChoice: WhisperEngineChoice) => {
-    if (!audioFile || !audioBuffer || !analysis) return;
+    if (!audioFile || !audioBuffer || !analysis || isTranscribingRef.current) return;
+
+    isTranscribingRef.current = true;
+    const controller = new AbortController();
+    whisperAbortRef.current = controller;
+
     setIsTranscribing(true);
+    setWhisperError(null);
     setWhisperProgress({
-      stage: 'loading-model',
+      stage: 'preparing-audio',
       progressPercent: 5,
       message: 'Preparing 16kHz mono waveform for Whisper...',
     });
@@ -235,11 +267,20 @@ export default function VideoCreatorPage() {
         languageHint,
         engineChoice,
         preferServerIfConfigured: true,
+        signal: controller.signal,
         onProgress: setWhisperProgress,
       });
 
+      if (outcome.cancelled) {
+        setWhisperError(null);
+        showToast('Transcription cancelled.', 'info');
+        return;
+      }
+
       if (!outcome.ok) {
-        showToast(outcome.error || 'Whisper transcription failed.', 'error');
+        const msg = outcome.error || 'Whisper transcription failed.';
+        setWhisperError(msg);
+        showToast(msg, 'error');
         return;
       }
 
@@ -247,15 +288,23 @@ export default function VideoCreatorPage() {
       setWhisperEngineLabel(`${outcome.engineUsed} (${outcome.detectedLanguage || 'auto'})`);
 
       if (outcome.instrumentalOnly) {
-        showToast('No spoken/sung lyrics detected — instrumental mode ready.', 'info');
+        showToast('No clear vocals detected — instrumental mode ready (manual lyrics optional).', 'info');
       } else {
         showToast(`Synchronized ${outcome.segments.length} timestamped vocal lines!`, 'success');
       }
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Transcription error.', 'error');
+      const msg = err instanceof Error ? err.message : 'Transcription error.';
+      setWhisperError(msg);
+      showToast(msg, 'error');
     } finally {
+      isTranscribingRef.current = false;
+      whisperAbortRef.current = null;
       setIsTranscribing(false);
     }
+  };
+
+  const handleCancelWhisper = () => {
+    whisperAbortRef.current?.abort();
   };
 
   const handleGenerateAiPlan = async () => {
@@ -272,6 +321,7 @@ export default function VideoCreatorPage() {
           fileName: audioFile.name,
           preferredMood,
           creativeDirection,
+          editingStyle,
           analysis,
           segments,
         }),
@@ -286,6 +336,7 @@ export default function VideoCreatorPage() {
         return;
       }
       setVideoPlan(data.plan);
+      setEditingStyle(data.plan.editingStyle || editingStyle);
       setCaptionStyle((prev) => ({
         ...getCaptionPreset(data.plan!.recommendedCaptionStyle),
         animation: data.plan!.recommendedCaptionAnimation || prev.animation,
@@ -297,12 +348,13 @@ export default function VideoCreatorPage() {
             plan: data.plan,
             analysis,
             existingUserMedia: current,
+            editingStyle: data.plan!.editingStyle || editingStyle,
           }),
           analysis.durationSec
         )
       );
       showToast(
-        `AI Editing Plan ready (${data.plan.provider === 'gemini' ? `Gemini ${data.plan.modelUsed || ''}` : 'Audio Signal Planner'})!`,
+        `AI Editing Plan ready (${data.plan.provider === 'gemini' ? `Gemini ${data.plan.modelUsed || ''}` : 'Audio Signal Director'})!`,
         'success'
       );
     } catch {
@@ -310,6 +362,35 @@ export default function VideoCreatorPage() {
     } finally {
       setIsPlanning(false);
     }
+  };
+
+  const handleEditingStyleChange = (nextStyle: EditingStyleId) => {
+    setEditingStyle(nextStyle);
+    if (!analysis) return;
+    const rearranged = buildAutoArrangedScenes({
+      durationSec: analysis.durationSec,
+      plan: null,
+      analysis,
+      existingUserMedia: scenes,
+      editingStyle: nextStyle,
+    });
+    // Preserve media URLs/metadata cleanly from current scenes while updating varied effects
+    const merged = scenes.map((existing, idx) => {
+      const template = rearranged[idx % rearranged.length];
+      return {
+        ...existing,
+        transitionIn: idx === 0 ? ('fade-black' as const) : template.transitionIn,
+        transitionDurationSec: template.transitionDurationSec,
+        kenBurns: template.kenBurns,
+        motionIntensity: template.motionIntensity,
+        visualEffect: template.visualEffect,
+        effectIntensity: template.effectIntensity,
+        vignetteStrength: template.vignetteStrength,
+        beatReactive: template.beatReactive,
+        aiReason: template.aiReason,
+      };
+    });
+    setScenes(normalizeVisualScenes(merged, analysis.durationSec));
   };
 
   const handleAutoArrangeWithPhotos = (photosPool: UnsplashPhotoAsset[]) => {
@@ -320,9 +401,10 @@ export default function VideoCreatorPage() {
       analysis,
       photos: photosPool,
       existingUserMedia: scenes,
+      editingStyle,
     });
     setScenes(normalizeVisualScenes(arranged, analysis.durationSec));
-    showToast('Auto-arranged visual storyboard across your song sections.', 'success');
+    showToast('Auto-arranged varied visual effects across song sections.', 'success');
   };
 
   const handleExportMp4 = async () => {
@@ -330,7 +412,11 @@ export default function VideoCreatorPage() {
       showToast('Upload an audio recording before exporting video.', 'error');
       return;
     }
-    if (exportProgress.stage === 'rendering-frames' || exportProgress.stage === 'encoding-video' || exportProgress.stage === 'muxing-audio') {
+    if (
+      exportProgress.stage === 'rendering-frames' ||
+      exportProgress.stage === 'encoding-video' ||
+      exportProgress.stage === 'muxing-audio'
+    ) {
       return;
     }
 
@@ -348,9 +434,13 @@ export default function VideoCreatorPage() {
         audioFile,
         analysis,
         aspectRatio,
-        scenes: scenes.length > 0 ? scenes : buildAutoArrangedScenes({ durationSec: analysis.durationSec, analysis }),
+        scenes:
+          scenes.length > 0
+            ? scenes
+            : buildAutoArrangedScenes({ durationSec: analysis.durationSec, analysis, editingStyle }),
         segments,
         captionStyle,
+        titleCard,
         fps,
         signal: controller.signal,
         onProgress: setExportProgress,
@@ -393,7 +483,6 @@ export default function VideoCreatorPage() {
   return (
     <AppShell>
       <div className="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-6">
-        {/* Hidden real audio playback element driving preview & waveform */}
         {audioUrl && (
           <audio
             ref={audioElRef}
@@ -419,8 +508,8 @@ export default function VideoCreatorPage() {
               Turn Your Recording into a Music Video
             </h1>
             <p className="text-sm text-slate-400 max-w-2xl">
-              Upload vocals or instrumentals, transcribe true vocal timestamps with Whisper, match Unsplash photography
-              or your own video clips, style animated captions, and export H.264 MP4 with original audio.
+              Upload vocals or instrumentals, transcribe true vocal timestamps with Whisper Web, choose AI-directed
+              transitions and color grades per song section, style animated captions, and export H.264 MP4.
             </p>
           </div>
 
@@ -515,19 +604,31 @@ export default function VideoCreatorPage() {
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    value={editingStyle}
+                    onChange={(e) => handleEditingStyleChange(e.target.value as EditingStyleId)}
+                    aria-label="AI Editing Style"
+                    className="px-3 py-1.5 rounded-lg bg-slate-950/85 border border-white/15 text-xs text-slate-100"
+                  >
+                    {EDITING_STYLE_LIST.map((st) => (
+                      <option key={st.id} value={st.id}>
+                        Style: {st.label}
+                      </option>
+                    ))}
+                  </select>
                   <input
                     type="text"
                     value={preferredMood}
                     onChange={(e) => setPreferredMood(e.target.value)}
-                    placeholder="Optional mood (e.g. Dreamy Acoustic)"
-                    className="px-3 py-1.5 rounded-lg bg-slate-950/75 border border-white/15 text-xs text-slate-100 placeholder:text-slate-500 w-48"
+                    placeholder="Mood (e.g. Dreamy Acoustic)"
+                    className="px-3 py-1.5 rounded-lg bg-slate-950/75 border border-white/15 text-xs text-slate-100 placeholder:text-slate-500 w-44"
                   />
                   <input
                     type="text"
                     value={creativeDirection}
                     onChange={(e) => setCreativeDirection(e.target.value)}
-                    placeholder="Visual notes (e.g. rainy night streets)"
-                    className="px-3 py-1.5 rounded-lg bg-slate-950/75 border border-white/15 text-xs text-slate-100 placeholder:text-slate-500 w-52"
+                    placeholder="Visual notes (e.g. rainy lights)"
+                    className="px-3 py-1.5 rounded-lg bg-slate-950/75 border border-white/15 text-xs text-slate-100 placeholder:text-slate-500 w-44"
                   />
                   <button
                     type="button"
@@ -536,7 +637,7 @@ export default function VideoCreatorPage() {
                     className="px-4 py-1.5 rounded-lg bg-gradient-to-r from-plum-600 to-indigo-600 text-white text-xs font-semibold flex items-center gap-1.5 hover:brightness-110 disabled:opacity-50"
                   >
                     {isPlanning ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
-                    Build AI Editing Plan
+                    AI Direct Effects (Gemini)
                   </button>
                 </div>
               </div>
@@ -554,20 +655,19 @@ export default function VideoCreatorPage() {
                 <div className="rounded-xl bg-plum-950/40 border border-plum-400/25 p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
                   <div className="space-y-0.5">
                     <p className="font-semibold text-amber-200">
-                      Plan: {videoPlan.projectTitle} — Mood: {videoPlan.detectedMood}
+                      {videoPlan.projectTitle} — {videoPlan.detectedMood} ({videoPlan.editingStyle})
                     </p>
                     <p className="text-slate-300">{videoPlan.videoDescription}</p>
                   </div>
                   <span className="text-[11px] px-2 py-0.5 rounded bg-white/10 text-slate-300">
-                    {videoPlan.provider === 'gemini' ? `Gemini (${videoPlan.modelUsed || 'verified'})` : 'Audio DSP Planner'}
+                    {videoPlan.provider === 'gemini' ? `Gemini (${videoPlan.modelUsed || 'verified'})` : 'Audio DSP Director'}
                   </span>
                 </div>
               )}
             </div>
 
-            {/* Split Workspace: Live Video Preview + 4-Tab Creation Studio */}
+            {/* Split Workspace */}
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-              {/* Left/Top Column: Interactive Live Preview */}
               <div className="lg:col-span-5 lg:sticky lg:top-6 space-y-4">
                 <LivePreviewCanvas
                   audioUrl={audioUrl}
@@ -577,6 +677,7 @@ export default function VideoCreatorPage() {
                   scenes={scenes}
                   segments={segments}
                   captionStyle={captionStyle}
+                  titleCard={titleCard}
                   currentTimeSec={currentTimeSec}
                   isPlaying={isPlaying}
                   onTimeUpdate={setCurrentTimeSec}
@@ -587,14 +688,13 @@ export default function VideoCreatorPage() {
                 />
               </div>
 
-              {/* Right Column: Creation Workflow Tabs */}
               <div className="lg:col-span-7 glass-card rounded-2xl p-4 sm:p-5 border border-white/10 space-y-4">
                 <div className="flex flex-wrap gap-1.5 border-b border-white/10 pb-3">
                   {(
                     [
                       { id: 'lyrics', label: '1. Vocals & Lyrics', icon: Mic },
-                      { id: 'visuals', label: '2. Visuals & Scenes', icon: ImageIcon },
-                      { id: 'captions', label: '3. Caption Style', icon: Type },
+                      { id: 'visuals', label: '2. Visuals & Effects', icon: ImageIcon },
+                      { id: 'captions', label: '3. Captions & Title', icon: Type },
                       { id: 'export', label: '4. Render & Export', icon: Film },
                     ] as const
                   ).map((tab) => {
@@ -627,9 +727,11 @@ export default function VideoCreatorPage() {
                     onSegmentsChange={setSegments}
                     onJumpToTime={handleSeek}
                     onRunWhisper={handleRunWhisper}
+                    onCancelWhisper={handleCancelWhisper}
                     isTranscribing={isTranscribing}
                     whisperProgress={whisperProgress}
                     whisperEngineLabel={whisperEngineLabel}
+                    whisperError={whisperError}
                   />
                 )}
 
@@ -637,6 +739,8 @@ export default function VideoCreatorPage() {
                   <MediaSceneLibrary
                     durationSec={analysis?.durationSec || 0}
                     aspectRatio={aspectRatio}
+                    editingStyle={editingStyle}
+                    onEditingStyleChange={handleEditingStyleChange}
                     plan={videoPlan}
                     scenes={scenes}
                     onScenesChange={setScenes}
@@ -647,7 +751,38 @@ export default function VideoCreatorPage() {
                 )}
 
                 {activeTab === 'captions' && (
-                  <CaptionStyleCustomizer style={captionStyle} onChange={setCaptionStyle} />
+                  <div className="space-y-4">
+                    <div className="rounded-xl bg-black/25 border border-white/10 p-3.5 space-y-2.5">
+                      <label className="flex items-center justify-between text-xs font-semibold text-slate-100 cursor-pointer">
+                        <span>Animated Opening Title Card (Intro)</span>
+                        <input
+                          type="checkbox"
+                          checked={titleCard.enabled}
+                          onChange={(e) => setTitleCard({ ...titleCard, enabled: e.target.checked })}
+                          className="accent-amber-400"
+                        />
+                      </label>
+                      {titleCard.enabled && (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                          <input
+                            type="text"
+                            value={titleCard.title}
+                            onChange={(e) => setTitleCard({ ...titleCard, title: e.target.value })}
+                            placeholder="Song Title"
+                            className="px-3 py-1.5 rounded-lg bg-slate-900 border border-white/15 text-xs text-slate-100"
+                          />
+                          <input
+                            type="text"
+                            value={titleCard.artist}
+                            onChange={(e) => setTitleCard({ ...titleCard, artist: e.target.value })}
+                            placeholder="Artist / Creator Name"
+                            className="px-3 py-1.5 rounded-lg bg-slate-900 border border-white/15 text-xs text-slate-100"
+                          />
+                        </div>
+                      )}
+                    </div>
+                    <CaptionStyleCustomizer style={captionStyle} onChange={setCaptionStyle} />
+                  </div>
                 )}
 
                 {activeTab === 'export' && (
@@ -655,8 +790,8 @@ export default function VideoCreatorPage() {
                     <div className="rounded-xl bg-black/25 border border-white/10 p-4 space-y-3">
                       <h3 className="text-sm font-semibold text-slate-100">Export Final H.264 + AAC MP4</h3>
                       <p className="text-xs text-slate-400">
-                        Encodes visuals, animated captions, and your untouched original audio into a playable,
-                        downloadable MP4 directly inside your browser using FFmpeg WebAssembly (zero server fees).
+                        Encodes every transition, color grade, camera beat, animated caption, title card, and your
+                        untouched original audio into a playable MP4 using FFmpeg WebAssembly.
                       </p>
 
                       <div className="flex flex-wrap items-center gap-3">

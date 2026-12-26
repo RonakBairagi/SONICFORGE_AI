@@ -27,7 +27,16 @@ const {
   appendUnsplashUtm,
   isTrustedUnsplashDownloadLocation,
 } = importProjectTs('src/lib/video-creator/unsplash-client.ts');
-const { generateGroundedVideoPlan } = importProjectTs('src/lib/video-creator/planner.ts');
+const {
+  generateGroundedVideoPlan,
+  enforceSceneEffectVariety,
+} = importProjectTs('src/lib/video-creator/planner.ts');
+const {
+  SCENE_TRANSITION_CATALOG,
+  CAMERA_MOTION_CATALOG,
+  VISUAL_TREATMENT_CATALOG,
+  EDITING_STYLE_LIST,
+} = importProjectTs('src/lib/video-creator/effects-library.ts');
 
 describe('SonicForge AI Video Creator — Validation, Sync, Planning & Unsplash Security', () => {
   it('exposes 6 curated caption presets and 16:9 + 9:16 video aspect ratios', () => {
@@ -228,5 +237,75 @@ Every chord echoes home
     assert.equal(clientPage.includes('UNSPLASH_ACCESS_KEY'), false);
     assert.equal(clientPage.includes('UNSPLASH_SECRET_KEY'), false);
     assert.equal(clientPage.includes('GEMINI_API_KEY'), false);
+  });
+
+  it('wires Whisper ONNX via Next.js bundler aliases instead of bare unbundled module specifiers', () => {
+    const whisperSrc = fs.readFileSync(path.resolve('src/lib/video-creator/whisper-client.ts'), 'utf8');
+    const nextCfg = fs.readFileSync(path.resolve('next.config.mjs'), 'utf8');
+    assert.ok(whisperSrc.includes("import('@huggingface/transformers')"));
+    assert.equal(whisperSrc.includes('new Function('), false);
+    assert.ok(nextCfg.includes('onnxruntime-web/webgpu$'));
+    assert.ok(nextCfg.includes('transformers.web.js'));
+  });
+
+  it('provides rich non-repetitive effects across transitions, motions, and visual treatments', async () => {
+    assert.ok(SCENE_TRANSITION_CATALOG.length >= 10);
+    assert.ok(CAMERA_MOTION_CATALOG.length >= 8);
+    assert.ok(VISUAL_TREATMENT_CATALOG.length >= 10);
+    assert.equal(EDITING_STYLE_LIST.length, 6);
+
+    const repeated = [
+      {
+        sectionLabel: 'Verse 1',
+        startSec: 0,
+        endSec: 6,
+        visualConcept: 'Scene 1',
+        searchQuery: 'night street',
+        transitionIn: 'crossfade',
+        transitionDurationSec: 0.6,
+        kenBurns: 'zoom-in',
+        motionIntensity: 0.7,
+        visualEffect: 'cinematic-teal-amber',
+        effectIntensity: 0.6,
+        vignetteStrength: 0.4,
+        beatReactive: false,
+        overlayDim: 0.35,
+        reason: 'r1',
+      },
+      {
+        sectionLabel: 'Chorus',
+        startSec: 6,
+        endSec: 12,
+        visualConcept: 'Scene 2',
+        searchQuery: 'concert stage',
+        transitionIn: 'crossfade',
+        transitionDurationSec: 0.6,
+        kenBurns: 'zoom-in',
+        motionIntensity: 0.8,
+        visualEffect: 'cinematic-teal-amber',
+        effectIntensity: 0.7,
+        vignetteStrength: 0.35,
+        beatReactive: true,
+        overlayDim: 0.3,
+        reason: 'r2',
+      },
+    ];
+
+    const varied = enforceSceneEffectVariety(repeated, 'energetic');
+    assert.notEqual(varied[1].kenBurns, varied[0].kenBurns);
+    assert.notEqual(varied[1].visualEffect, varied[0].visualEffect);
+
+    // Verify stride duplicate word dedup works cleanly
+    const deduped = buildLyricSegmentsFromWhisperChunks({
+      chunks: [
+        { text: 'Echoes', timestamp: [1.0, 1.3] },
+        { text: 'Echoes', timestamp: [1.1, 1.35] },
+        { text: 'remain', timestamp: [1.4, 1.9] },
+      ],
+      maxDurationSec: 10,
+      language: 'en',
+      timingSource: 'whisper-browser',
+    });
+    assert.equal(deduped[0].text, 'Echoes remain');
   });
 });

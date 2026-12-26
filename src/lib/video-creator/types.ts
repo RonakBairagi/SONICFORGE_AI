@@ -4,6 +4,14 @@
 
 export type VideoAspectRatio = '16:9' | '9:16';
 
+export type EditingStyleId =
+  | 'cinematic'
+  | 'emotional'
+  | 'acoustic'
+  | 'energetic'
+  | 'classical'
+  | 'minimal';
+
 export type CaptionPresetId =
   | 'minimal-cinematic'
   | 'elegant-serif'
@@ -25,11 +33,40 @@ export type CaptionPosition = 'bottom' | 'center' | 'top';
 export type SceneTransitionType =
   | 'crossfade'
   | 'fade-black'
+  | 'fade-white'
   | 'slide-left'
+  | 'slide-right'
+  | 'slide-up'
+  | 'wipe-horizontal'
+  | 'wipe-vertical'
   | 'zoom-dissolve'
+  | 'soft-blur'
+  | 'light-leak'
   | 'cut';
 
-export type KenBurnsMotion = 'zoom-in' | 'zoom-out' | 'pan-left' | 'pan-right' | 'static';
+export type KenBurnsMotion =
+  | 'zoom-in'
+  | 'zoom-out'
+  | 'pan-left'
+  | 'pan-right'
+  | 'pan-up'
+  | 'pan-down'
+  | 'beat-pulse'
+  | 'ken-burns-drift'
+  | 'static';
+
+export type VisualEffectId =
+  | 'none'
+  | 'cinematic-teal-amber'
+  | 'warm-golden'
+  | 'cool-nocturne'
+  | 'soft-glow'
+  | 'film-grain'
+  | 'monochrome-noir'
+  | 'duotone-plum-gold'
+  | 'duotone-cyan-violet'
+  | 'vibrant-pop'
+  | 'soft-focus-dream';
 
 export interface CaptionStyleConfig {
   presetId: CaptionPresetId;
@@ -46,6 +83,13 @@ export interface CaptionStyleConfig {
   animation: CaptionAnimation;
   shadowStrength: number; // 0..24
   uppercase: boolean;
+}
+
+export interface TitleCardConfig {
+  enabled: boolean;
+  title: string;
+  artist: string;
+  durationSec: number; // typically 3.5..5.0s
 }
 
 export interface WordTiming {
@@ -129,6 +173,12 @@ export interface VisualScene {
   transitionIn: SceneTransitionType;
   transitionDurationSec: number;
   kenBurns: KenBurnsMotion;
+  motionIntensity?: number; // 0.2..1.0
+  visualEffect?: VisualEffectId;
+  effectIntensity?: number; // 0.15..1.0
+  vignetteStrength?: number; // 0..0.85
+  beatReactive?: boolean;
+  aiReason?: string;
   overlayDim: number; // 0..0.75
   gradientColors?: [string, string, string];
   unsplashMeta?: {
@@ -148,14 +198,23 @@ export interface PlannedSceneSuggestion {
   endSec: number;
   visualConcept: string;
   searchQuery: string;
+  transitionIn: SceneTransitionType;
+  transitionDurationSec: number;
   kenBurns: KenBurnsMotion;
+  motionIntensity: number;
+  visualEffect: VisualEffectId;
+  effectIntensity: number;
+  vignetteStrength: number;
+  beatReactive: boolean;
   overlayDim: number;
+  reason: string;
 }
 
 export interface GeminiVideoPlan {
   projectTitle: string;
   videoDescription: string;
   detectedMood: string;
+  editingStyle: EditingStyleId;
   energySummary: string;
   visualThemes: string[];
   searchQueries: string[];

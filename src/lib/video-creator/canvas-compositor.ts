@@ -1,7 +1,10 @@
 import { getActiveLyricAtTime, getCompositeScenesAtTime } from './timeline-helpers';
 import type {
   CaptionStyleConfig,
+  KenBurnsMotion,
   LyricSegment,
+  TitleCardConfig,
+  VisualEffectId,
   VisualScene,
   WordTiming,
 } from './types';
@@ -24,6 +27,8 @@ export interface CompositorFrameInput {
   captionStyle: CaptionStyleConfig;
   mediaMap: Map<string, LoadedSceneMedia>;
   energyAtTime?: number; // 0..1 optional visual reactivity
+  estimatedBpm?: number;
+  titleCard?: TitleCardConfig;
   showAttributionWatermark?: boolean;
   projectTitle?: string;
 }
@@ -35,8 +40,10 @@ function drawCoverSource(
   srcHeight: number,
   canvasWidth: number,
   canvasHeight: number,
-  kenBurns: VisualScene['kenBurns'],
-  sceneProgress: number
+  kenBurns: KenBurnsMotion,
+  sceneProgress: number,
+  motionIntensity: number,
+  beatKick: number
 ) {
   if (!srcWidth || !srcHeight) return;
   const imgAspect = srcWidth / srcHeight;
@@ -52,21 +59,34 @@ function drawCoverSource(
     baseH = canvasWidth / imgAspect;
   }
 
-  let scale = 1.0;
+  const p = Math.max(0, Math.min(1, sceneProgress));
+  const amp = Math.max(0.15, Math.min(1.0, motionIntensity));
+  let scale = 1.0 + beatKick;
   let shiftX = 0;
   let shiftY = 0;
-  const p = Math.max(0, Math.min(1, sceneProgress));
 
   if (kenBurns === 'zoom-in') {
-    scale = 1.0 + p * 0.1;
+    scale += p * 0.13 * amp;
   } else if (kenBurns === 'zoom-out') {
-    scale = 1.1 - p * 0.1;
+    scale += (1 - p) * 0.13 * amp;
   } else if (kenBurns === 'pan-left') {
-    scale = 1.08;
-    shiftX = (0.5 - p) * canvasWidth * 0.06;
+    scale += 0.09 * amp;
+    shiftX = (0.5 - p) * canvasWidth * 0.075 * amp;
   } else if (kenBurns === 'pan-right') {
-    scale = 1.08;
-    shiftX = (p - 0.5) * canvasWidth * 0.06;
+    scale += 0.09 * amp;
+    shiftX = (p - 0.5) * canvasWidth * 0.075 * amp;
+  } else if (kenBurns === 'pan-up') {
+    scale += 0.09 * amp;
+    shiftY = (0.5 - p) * canvasHeight * 0.075 * amp;
+  } else if (kenBurns === 'pan-down') {
+    scale += 0.09 * amp;
+    shiftY = (p - 0.5) * canvasHeight * 0.075 * amp;
+  } else if (kenBurns === 'beat-pulse') {
+    scale += 0.03 + p * 0.06 * amp + beatKick * 1.35;
+  } else if (kenBurns === 'ken-burns-drift') {
+    scale += 0.04 + p * 0.1 * amp;
+    shiftX = (p - 0.5) * canvasWidth * 0.05 * amp;
+    shiftY = (0.5 - p) * canvasHeight * 0.035 * amp;
   }
 
   const drawW = baseW * scale;
@@ -93,15 +113,139 @@ function drawAmbientGradientScene(
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, width, height);
 
-  // Subtle ambient glowing orbs responsive to audio energy
-  const pulse = 1 + energy * 0.25;
-  const cx1 = width * (0.3 + 0.12 * Math.sin(timeSec * 0.45));
-  const cy1 = height * (0.38 + 0.08 * Math.cos(timeSec * 0.35));
-  const orb1 = ctx.createRadialGradient(cx1, cy1, 10, cx1, cy1, Math.max(width, height) * 0.42 * pulse);
-  orb1.addColorStop(0, 'rgba(255,255,255,0.16)');
+  const pulse = 1 + energy * 0.28;
+  const cx1 = width * (0.3 + 0.14 * Math.sin(timeSec * 0.48));
+  const cy1 = height * (0.38 + 0.1 * Math.cos(timeSec * 0.37));
+  const orb1 = ctx.createRadialGradient(
+    cx1,
+    cy1,
+    10,
+    cx1,
+    cy1,
+    Math.max(width, height) * 0.44 * pulse
+  );
+  orb1.addColorStop(0, 'rgba(255,255,255,0.18)');
   orb1.addColorStop(1, 'rgba(255,255,255,0)');
   ctx.fillStyle = orb1;
   ctx.fillRect(0, 0, width, height);
+}
+
+function buildCanvasFilterForTreatment(
+  treatment: VisualEffectId,
+  intensity: number,
+  blurPx = 0
+): string {
+  const k = Math.max(0.15, Math.min(1.0, intensity));
+  const parts: string[] = [];
+
+  if (blurPx > 0.1) {
+    parts.push(`blur(${blurPx.toFixed(1)}px)`);
+  }
+
+  switch (treatment) {
+    case 'monochrome-noir':
+      parts.push(`grayscale(${(0.75 + 0.25 * k).toFixed(2)})`);
+      parts.push(`contrast(${(1.08 + 0.22 * k).toFixed(2)})`);
+      parts.push('brightness(0.95)');
+      break;
+    case 'vibrant-pop':
+      parts.push(`saturate(${(1.1 + 0.32 * k).toFixed(2)})`);
+      parts.push(`contrast(${(1.04 + 0.14 * k).toFixed(2)})`);
+      break;
+    case 'cinematic-teal-amber':
+      parts.push(`contrast(${(1.04 + 0.12 * k).toFixed(2)})`);
+      parts.push(`saturate(${(0.96 + 0.14 * k).toFixed(2)})`);
+      break;
+    case 'warm-golden':
+      parts.push(`sepia(${(0.18 * k).toFixed(2)})`);
+      parts.push(`saturate(${(1.06 + 0.18 * k).toFixed(2)})`);
+      parts.push('brightness(1.03)');
+      break;
+    case 'cool-nocturne':
+      parts.push(`saturate(${(0.85 - 0.1 * k).toFixed(2)})`);
+      parts.push(`contrast(${(1.05 + 0.1 * k).toFixed(2)})`);
+      parts.push('brightness(0.93)');
+      break;
+    case 'film-grain':
+      parts.push(`contrast(${(1.04 + 0.1 * k).toFixed(2)})`);
+      parts.push(`sepia(${(0.12 * k).toFixed(2)})`);
+      break;
+    case 'soft-glow':
+      parts.push(`brightness(${(1.02 + 0.06 * k).toFixed(2)})`);
+      parts.push(`saturate(${(1.04 + 0.1 * k).toFixed(2)})`);
+      break;
+    case 'soft-focus-dream':
+      parts.push(`blur(${(1.2 * k).toFixed(1)}px)`);
+      parts.push(`brightness(${(1.02 + 0.04 * k).toFixed(2)})`);
+      break;
+    default:
+      break;
+  }
+
+  return parts.length > 0 ? parts.join(' ') : 'none';
+}
+
+function applyPostColorGradeOverlays(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  treatment: VisualEffectId,
+  intensity: number,
+  timeSec: number,
+  energy: number,
+  beatReactive: boolean
+) {
+  const k = Math.max(0.15, Math.min(1.0, intensity));
+  const beatBoost = beatReactive ? energy * 0.14 : 0;
+
+  if (treatment === 'cinematic-teal-amber') {
+    const g = ctx.createLinearGradient(0, 0, width, height);
+    g.addColorStop(0, `rgba(14, 116, 144, ${(0.22 * k).toFixed(3)})`);
+    g.addColorStop(1, `rgba(217, 119, 6, ${(0.18 * k + beatBoost * 0.5).toFixed(3)})`);
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, width, height);
+  } else if (treatment === 'warm-golden') {
+    const g = ctx.createRadialGradient(width * 0.25, height * 0.2, 20, width * 0.5, height * 0.5, width * 0.85);
+    g.addColorStop(0, `rgba(251, 191, 36, ${(0.22 * k + beatBoost * 0.4).toFixed(3)})`);
+    g.addColorStop(1, `rgba(120, 53, 15, ${(0.12 * k).toFixed(3)})`);
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, width, height);
+  } else if (treatment === 'cool-nocturne') {
+    ctx.fillStyle = `rgba(30, 58, 138, ${(0.22 * k).toFixed(3)})`;
+    ctx.fillRect(0, 0, width, height);
+  } else if (treatment === 'duotone-plum-gold') {
+    const g = ctx.createLinearGradient(0, height, width, 0);
+    g.addColorStop(0, `rgba(88, 28, 135, ${(0.34 * k).toFixed(3)})`);
+    g.addColorStop(1, `rgba(245, 158, 11, ${(0.24 * k + beatBoost * 0.5).toFixed(3)})`);
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, width, height);
+  } else if (treatment === 'duotone-cyan-violet') {
+    const g = ctx.createLinearGradient(0, 0, width, height);
+    g.addColorStop(0, `rgba(6, 182, 212, ${(0.28 * k + beatBoost * 0.5).toFixed(3)})`);
+    g.addColorStop(1, `rgba(139, 92, 246, ${(0.3 * k).toFixed(3)})`);
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, width, height);
+  } else if (treatment === 'soft-glow' || treatment === 'soft-focus-dream') {
+    const g = ctx.createRadialGradient(width * 0.5, height * 0.42, 16, width * 0.5, height * 0.42, Math.max(width, height) * 0.65);
+    g.addColorStop(0, `rgba(255, 244, 229, ${(0.18 * k + beatBoost).toFixed(3)})`);
+    g.addColorStop(1, 'rgba(255, 255, 255, 0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, width, height);
+  }
+
+  // Deterministic organic 35mm grain flecks keyed to frame index (no random flicker variance on pause)
+  if (treatment === 'film-grain') {
+    const frameSeed = Math.floor(timeSec * 24) + 1;
+    ctx.save();
+    ctx.fillStyle = `rgba(255, 255, 255, ${(0.045 * k).toFixed(3)})`;
+    const count = 90;
+    for (let i = 0; i < count; i++) {
+      const hx = ((frameSeed * 9301 + i * 49297 + 233) % 233280) / 233280;
+      const hy = ((frameSeed * 4391 + i * 19417 + 719) % 233280) / 233280;
+      ctx.fillRect(Math.floor(hx * width), Math.floor(hy * height), 2, 2);
+    }
+    ctx.restore();
+  }
 }
 
 function renderSingleSceneLayer(
@@ -111,11 +255,27 @@ function renderSingleSceneLayer(
   scene: VisualScene,
   timeSec: number,
   mediaMap: Map<string, LoadedSceneMedia>,
-  energy: number
+  energy: number,
+  estimatedBpm: number,
+  extraBlurPx = 0
 ) {
   const span = Math.max(0.25, scene.endSec - scene.startSec);
   const sceneProgress = Math.max(0, Math.min(1, (timeSec - scene.startSec) / span));
   const loaded = mediaMap.get(scene.id);
+  const treatment: VisualEffectId = scene.visualEffect || 'none';
+  const effectIntensity = scene.effectIntensity ?? 0.65;
+  const motionIntensity = scene.motionIntensity ?? 0.7;
+  const beatReactive = Boolean(scene.beatReactive || scene.kenBurns === 'beat-pulse');
+
+  const beatFreqHz = Math.max(0.8, estimatedBpm / 60);
+  const beatWave = Math.max(0, Math.sin(timeSec * Math.PI * beatFreqHz));
+  const beatKick = beatReactive ? beatWave * energy * 0.045 : 0;
+
+  ctx.save();
+  const filterStr = buildCanvasFilterForTreatment(treatment, effectIntensity, extraBlurPx);
+  if (filterStr !== 'none' && 'filter' in ctx) {
+    ctx.filter = filterStr;
+  }
 
   if (loaded?.kind === 'video' && loaded.videoEl && loaded.videoEl.readyState >= 2) {
     drawCoverSource(
@@ -125,8 +285,10 @@ function renderSingleSceneLayer(
       loaded.videoEl.videoHeight || height,
       width,
       height,
-      'static',
-      sceneProgress
+      scene.kenBurns === 'beat-pulse' ? 'beat-pulse' : 'static',
+      sceneProgress,
+      motionIntensity,
+      beatKick
     );
   } else if (loaded?.kind === 'image' && loaded.imageEl && loaded.imageEl.complete && loaded.imageEl.naturalWidth > 0) {
     drawCoverSource(
@@ -137,11 +299,25 @@ function renderSingleSceneLayer(
       width,
       height,
       scene.kenBurns,
-      sceneProgress
+      sceneProgress,
+      motionIntensity,
+      beatKick
     );
   } else {
     drawAmbientGradientScene(ctx, width, height, scene, timeSec, energy);
   }
+  ctx.restore();
+
+  applyPostColorGradeOverlays(
+    ctx,
+    width,
+    height,
+    treatment,
+    effectIntensity,
+    timeSec,
+    energy,
+    beatReactive
+  );
 
   // Contrast dim veil for crisp subtitle readability
   const dim = Math.max(0, Math.min(0.75, scene.overlayDim ?? 0.35));
@@ -182,6 +358,46 @@ function wrapTextToLines(
   return lines;
 }
 
+function drawTitleCardOverlay(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  timeSec: number,
+  titleCard: TitleCardConfig
+) {
+  if (!titleCard.enabled || !titleCard.title.trim()) return;
+  const start = 0.25;
+  const end = Math.max(2.0, titleCard.durationSec || 4.0);
+  if (timeSec < start || timeSec > end) return;
+
+  const fadeIn = Math.min(1, (timeSec - start) / 0.55);
+  const fadeOut = Math.min(1, (end - timeSec) / 0.65);
+  const alpha = Math.max(0, Math.min(1, Math.min(fadeIn, fadeOut)));
+  const slideOffset = (1 - fadeIn) * 14;
+
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+
+  const titlePx = Math.round(Math.min(width, height) * 0.056);
+  const subPx = Math.round(titlePx * 0.5);
+  const yCenter = height * 0.24 + slideOffset;
+
+  ctx.shadowColor = 'rgba(0,0,0,0.85)';
+  ctx.shadowBlur = 18;
+  ctx.font = `700 ${titlePx}px "Georgia", serif`;
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillText(titleCard.title.trim(), width / 2, yCenter);
+
+  if (titleCard.artist.trim()) {
+    ctx.font = `500 ${subPx}px "Inter", system-ui, sans-serif`;
+    ctx.fillStyle = '#FCD34D';
+    ctx.fillText(titleCard.artist.trim(), width / 2, yCenter + titlePx * 0.85);
+  }
+  ctx.restore();
+}
+
 function drawLyricOverlay(
   ctx: CanvasRenderingContext2D,
   width: number,
@@ -213,7 +429,9 @@ function drawLyricOverlay(
     scale = 0.92 + popP * 0.08;
   }
 
-  const baseFontPx = Math.round(Math.min(width, height) * 0.048 * Math.max(0.7, Math.min(1.6, style.fontSizeScale)));
+  const baseFontPx = Math.round(
+    Math.min(width, height) * 0.048 * Math.max(0.7, Math.min(1.6, style.fontSizeScale))
+  );
   ctx.save();
   ctx.font = `${style.fontWeight} ${baseFontPx}px ${style.fontFamily}`;
   ctx.textBaseline = 'middle';
@@ -233,7 +451,6 @@ function drawLyricOverlay(
       .map((w) => ({ word: w }));
   }
 
-  // Typewriter reveals characters progressively across segment span
   if (style.animation === 'typewriter') {
     const segP = Math.min(1, elapsed / Math.min(segDur * 0.72, Math.max(0.6, rawDisplay.length * 0.045)));
     const visibleWordsCount = Math.max(1, Math.ceil(segP * tokenList.length));
@@ -267,10 +484,8 @@ function drawLyricOverlay(
     const rgb = hexToRgb(style.backgroundBoxColor);
     ctx.fillStyle = `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${style.backgroundOpacity.toFixed(2)})`;
     const r = Math.min(18, boxH * 0.28);
-    const x = -boxW / 2;
-    const y = -boxH / 2;
     ctx.beginPath();
-    ctx.roundRect(x, y, boxW, boxH, r);
+    ctx.roundRect(-boxW / 2, -boxH / 2, boxW, boxH, r);
     ctx.fill();
   }
 
@@ -326,6 +541,8 @@ export function renderVideoFrame(input: CompositorFrameInput): void {
     captionStyle,
     mediaMap,
     energyAtTime = 0.4,
+    estimatedBpm = 100,
+    titleCard,
     showAttributionWatermark = true,
   } = input;
 
@@ -343,46 +560,87 @@ export function renderVideoFrame(input: CompositorFrameInput): void {
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, width, height);
   } else if (!outgoingScene || transitionProgress >= 0.999) {
-    renderSingleSceneLayer(ctx, width, height, activeScene, timeSec, mediaMap, energyAtTime);
+    renderSingleSceneLayer(ctx, width, height, activeScene, timeSec, mediaMap, energyAtTime, estimatedBpm);
   } else {
+    const p = Math.max(0, Math.min(1, transitionProgress));
     const tType = activeScene.transitionIn;
-    if (tType === 'fade-black') {
-      if (transitionProgress < 0.5) {
-        renderSingleSceneLayer(ctx, width, height, outgoingScene, timeSec, mediaMap, energyAtTime);
-        ctx.fillStyle = `rgba(0,0,0,${(transitionProgress * 2).toFixed(3)})`;
+
+    if (tType === 'fade-black' || tType === 'fade-white') {
+      const flashRgb = tType === 'fade-white' ? '255,248,238' : '0,0,0';
+      if (p < 0.5) {
+        renderSingleSceneLayer(ctx, width, height, outgoingScene, timeSec, mediaMap, energyAtTime, estimatedBpm);
+        ctx.fillStyle = `rgba(${flashRgb},${(p * 2).toFixed(3)})`;
         ctx.fillRect(0, 0, width, height);
       } else {
-        renderSingleSceneLayer(ctx, width, height, activeScene, timeSec, mediaMap, energyAtTime);
-        ctx.fillStyle = `rgba(0,0,0,${((1 - transitionProgress) * 2).toFixed(3)})`;
+        renderSingleSceneLayer(ctx, width, height, activeScene, timeSec, mediaMap, energyAtTime, estimatedBpm);
+        ctx.fillStyle = `rgba(${flashRgb},${((1 - p) * 2).toFixed(3)})`;
         ctx.fillRect(0, 0, width, height);
       }
-    } else if (tType === 'slide-left') {
-      const offset = width * transitionProgress;
+    } else if (tType === 'slide-left' || tType === 'slide-right' || tType === 'slide-up') {
+      const dirX = tType === 'slide-left' ? -1 : tType === 'slide-right' ? 1 : 0;
+      const dirY = tType === 'slide-up' ? -1 : 0;
+
       ctx.save();
-      ctx.translate(-offset, 0);
-      renderSingleSceneLayer(ctx, width, height, outgoingScene, timeSec, mediaMap, energyAtTime);
+      ctx.translate(dirX * width * p, dirY * height * p);
+      renderSingleSceneLayer(ctx, width, height, outgoingScene, timeSec, mediaMap, energyAtTime, estimatedBpm);
       ctx.restore();
 
       ctx.save();
-      ctx.translate(width - offset, 0);
-      renderSingleSceneLayer(ctx, width, height, activeScene, timeSec, mediaMap, energyAtTime);
+      ctx.translate(dirX * width * (p - 1), dirY * height * (p - 1));
+      renderSingleSceneLayer(ctx, width, height, activeScene, timeSec, mediaMap, energyAtTime, estimatedBpm);
+      ctx.restore();
+    } else if (tType === 'wipe-horizontal' || tType === 'wipe-vertical') {
+      renderSingleSceneLayer(ctx, width, height, outgoingScene, timeSec, mediaMap, energyAtTime, estimatedBpm);
+      ctx.save();
+      ctx.beginPath();
+      if (tType === 'wipe-horizontal') {
+        ctx.rect(0, 0, width * p, height);
+      } else {
+        ctx.rect(0, 0, width, height * p);
+      }
+      ctx.clip();
+      renderSingleSceneLayer(ctx, width, height, activeScene, timeSec, mediaMap, energyAtTime, estimatedBpm);
+      ctx.restore();
+    } else if (tType === 'light-leak') {
+      renderSingleSceneLayer(ctx, width, height, outgoingScene, timeSec, mediaMap, energyAtTime, estimatedBpm);
+      ctx.save();
+      ctx.globalAlpha = p;
+      renderSingleSceneLayer(ctx, width, height, activeScene, timeSec, mediaMap, energyAtTime, estimatedBpm);
+      ctx.restore();
+
+      const leakStrength = Math.sin(p * Math.PI) * 0.72;
+      const leakX = width * (0.2 + p * 0.65);
+      const leak = ctx.createRadialGradient(leakX, height * 0.45, 10, leakX, height * 0.45, width * 0.7);
+      leak.addColorStop(0, `rgba(253, 186, 116, ${leakStrength.toFixed(3)})`);
+      leak.addColorStop(0.45, `rgba(244, 114, 182, ${(leakStrength * 0.45).toFixed(3)})`);
+      leak.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = leak;
+      ctx.fillRect(0, 0, width, height);
+    } else if (tType === 'soft-blur') {
+      const blurAmt = Math.sin(p * Math.PI) * 9;
+      renderSingleSceneLayer(ctx, width, height, outgoingScene, timeSec, mediaMap, energyAtTime, estimatedBpm, blurAmt);
+      ctx.save();
+      ctx.globalAlpha = p;
+      renderSingleSceneLayer(ctx, width, height, activeScene, timeSec, mediaMap, energyAtTime, estimatedBpm, blurAmt);
       ctx.restore();
     } else {
       // Crossfade or zoom-dissolve
-      renderSingleSceneLayer(ctx, width, height, outgoingScene, timeSec, mediaMap, energyAtTime);
+      renderSingleSceneLayer(ctx, width, height, outgoingScene, timeSec, mediaMap, energyAtTime, estimatedBpm);
       ctx.save();
-      ctx.globalAlpha = transitionProgress;
+      ctx.globalAlpha = p;
       if (tType === 'zoom-dissolve') {
-        const s = 1.08 - 0.08 * transitionProgress;
+        const s = 1.12 - 0.12 * p;
         ctx.translate((width * (1 - s)) / 2, (height * (1 - s)) / 2);
         ctx.scale(s, s);
       }
-      renderSingleSceneLayer(ctx, width, height, activeScene, timeSec, mediaMap, energyAtTime);
+      renderSingleSceneLayer(ctx, width, height, activeScene, timeSec, mediaMap, energyAtTime, estimatedBpm);
       ctx.restore();
     }
   }
 
-  // Soft edge vignette for polished cinema look
+  // Soft edge vignette (adjustable per scene, subtle beat amplification when active)
+  const baseVig = activeScene?.vignetteStrength ?? 0.42;
+  const vigAlpha = Math.max(0.1, Math.min(0.85, baseVig + (activeScene?.beatReactive ? energyAtTime * 0.12 : 0)));
   const vig = ctx.createRadialGradient(
     width / 2,
     height / 2,
@@ -392,9 +650,14 @@ export function renderVideoFrame(input: CompositorFrameInput): void {
     Math.max(width, height) * 0.72
   );
   vig.addColorStop(0, 'rgba(0,0,0,0)');
-  vig.addColorStop(1, 'rgba(0,0,0,0.42)');
+  vig.addColorStop(1, `rgba(0,0,0,${vigAlpha.toFixed(3)})`);
   ctx.fillStyle = vig;
   ctx.fillRect(0, 0, width, height);
+
+  // Optional Animated Title Card during track intro
+  if (titleCard) {
+    drawTitleCardOverlay(ctx, width, height, timeSec, titleCard);
+  }
 
   // Active lyric caption overlay strictly synced to timeSec
   const activeSegment = getActiveLyricAtTime(segments, timeSec);

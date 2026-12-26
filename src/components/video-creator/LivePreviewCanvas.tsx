@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useMemo, useRef } from 'react';
-import { Play, Pause, Square, Monitor, Smartphone, ExternalLink } from 'lucide-react';
+import { Play, Pause, Square, Monitor, Smartphone, ExternalLink, Sparkles } from 'lucide-react';
 import { VIDEO_ASPECT_DIMENSIONS } from '@/lib/video-creator/caption-styles';
 import { renderVideoFrame, type LoadedSceneMedia } from '@/lib/video-creator/canvas-compositor';
 import { getCompositeScenesAtTime } from '@/lib/video-creator/timeline-helpers';
@@ -9,6 +9,7 @@ import type {
   AudioAnalysisSummary,
   CaptionStyleConfig,
   LyricSegment,
+  TitleCardConfig,
   VideoAspectRatio,
   VisualScene,
 } from '@/lib/video-creator/types';
@@ -21,6 +22,7 @@ interface LivePreviewCanvasProps {
   scenes: VisualScene[];
   segments: LyricSegment[];
   captionStyle: CaptionStyleConfig;
+  titleCard?: TitleCardConfig;
   currentTimeSec: number;
   isPlaying: boolean;
   onTimeUpdate: (timeSec: number) => void;
@@ -38,6 +40,7 @@ export function LivePreviewCanvas({
   scenes,
   segments,
   captionStyle,
+  titleCard,
   currentTimeSec,
   isPlaying,
   onTimeUpdate,
@@ -53,7 +56,6 @@ export function LivePreviewCanvas({
   const dims = VIDEO_ASPECT_DIMENSIONS[aspectRatio];
   const durationSec = analysis?.durationSec || 0;
 
-  // Keep loaded HTMLImageElement / HTMLVideoElement cache synced to current scenes
   useEffect(() => {
     let cancelled = false;
     const nextIds = new Set(scenes.map((s) => s.id));
@@ -105,7 +107,6 @@ export function LivePreviewCanvas({
     };
   }, [scenes]);
 
-  // Paint frame cleanly whenever timeline state changes or during playback
   const paintAtTime = React.useCallback(
     (tSec: number) => {
       const canvas = canvasRef.current;
@@ -118,7 +119,6 @@ export function LivePreviewCanvas({
         ? Math.min(curve.length - 1, Math.floor((tSec / durationSec) * curve.length))
         : 0;
 
-      // Sync video elements gently during preview
       scenes.forEach((sc) => {
         if (sc.sourceType === 'uploaded-video') {
           const entry = mediaMapRef.current.get(sc.id);
@@ -151,13 +151,25 @@ export function LivePreviewCanvas({
         captionStyle,
         mediaMap: mediaMapRef.current,
         energyAtTime: curve[eIdx] ?? 0.4,
+        estimatedBpm: analysis?.estimatedBpm || 100,
+        titleCard,
         showAttributionWatermark: true,
       });
     },
-    [analysis?.energyCurve, captionStyle, dims.height, dims.width, durationSec, isPlaying, scenes, segments]
+    [
+      analysis?.energyCurve,
+      analysis?.estimatedBpm,
+      captionStyle,
+      dims.height,
+      dims.width,
+      durationSec,
+      isPlaying,
+      scenes,
+      segments,
+      titleCard,
+    ]
   );
 
-  // Playback RAF loop synced smoothly with audioElRef
   useEffect(() => {
     paintAtTime(currentTimeSec);
   }, [currentTimeSec, paintAtTime, mediaRevision]);
@@ -179,9 +191,9 @@ export function LivePreviewCanvas({
     return () => cancelAnimationFrame(rafId);
   }, [audioElRef, isPlaying, onTimeUpdate, paintAtTime]);
 
-  const activeAttribution = useMemo(() => {
+  const activeSceneMeta = useMemo(() => {
     const comp = getCompositeScenesAtTime(scenes, currentTimeSec);
-    return comp.activeScene?.unsplashMeta || null;
+    return comp.activeScene;
   }, [currentTimeSec, scenes]);
 
   const formatMmSs = (sec: number) => {
@@ -287,29 +299,35 @@ export function LivePreviewCanvas({
           </span>
         </div>
 
-        {activeAttribution && (
-          <div className="flex items-center justify-between text-[11px] text-slate-400 px-1 pt-0.5">
-            <span>
-              Active visual by{' '}
-              <a
-                href={activeAttribution.photographerProfileUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-amber-300 hover:underline inline-flex items-center gap-0.5"
-              >
-                {activeAttribution.photographerName}
-                <ExternalLink className="w-2.5 h-2.5" />
-              </a>{' '}
-              on{' '}
-              <a
-                href={activeAttribution.unsplashPhotoUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-amber-300 hover:underline"
-              >
-                Unsplash
-              </a>
+        {activeSceneMeta && (
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400 px-1 pt-0.5">
+            <span className="inline-flex items-center gap-1.5 text-slate-300">
+              <Sparkles className="w-3 h-3 text-amber-400" />
+              <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-white/5 border border-white/10">
+                {activeSceneMeta.transitionIn}
+              </span>
+              <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-white/5 border border-white/10">
+                {activeSceneMeta.kenBurns}
+              </span>
+              <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-white/5 border border-white/10">
+                {activeSceneMeta.visualEffect || 'none'}
+              </span>
             </span>
+
+            {activeSceneMeta.unsplashMeta && (
+              <span>
+                Photo:{' '}
+                <a
+                  href={activeSceneMeta.unsplashMeta.photographerProfileUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-amber-300 hover:underline inline-flex items-center gap-0.5"
+                >
+                  {activeSceneMeta.unsplashMeta.photographerName}
+                  <ExternalLink className="w-2.5 h-2.5" />
+                </a>
+              </span>
+            )}
           </div>
         )}
       </div>

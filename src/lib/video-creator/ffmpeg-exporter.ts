@@ -5,6 +5,7 @@ import type {
   CaptionStyleConfig,
   ExportProgressState,
   LyricSegment,
+  TitleCardConfig,
   VideoAspectRatio,
   VisualScene,
 } from './types';
@@ -209,6 +210,7 @@ export interface ExportMusicVideoInput {
   scenes: VisualScene[];
   segments: LyricSegment[];
   captionStyle: CaptionStyleConfig;
+  titleCard?: TitleCardConfig;
   fps?: number;
   signal?: AbortSignal;
   onProgress: (state: ExportProgressState) => void;
@@ -237,6 +239,7 @@ export async function exportMusicVideoMp4(
     scenes,
     segments,
     captionStyle,
+    titleCard,
     fps = 24,
     signal,
     onProgress,
@@ -333,6 +336,8 @@ export async function exportMusicVideoMp4(
           captionStyle,
           mediaMap,
           energyAtTime: energyVal,
+          estimatedBpm: analysis.estimatedBpm,
+          titleCard,
           showAttributionWatermark: true,
         });
 

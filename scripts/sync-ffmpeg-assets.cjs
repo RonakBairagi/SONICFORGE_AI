@@ -29,18 +29,24 @@ try {
     copyIfDifferent(path.join(ffmpegUmdDir, f), path.join(ffmpegOutDir, f), `ffmpeg/${f}`);
   }
 
-  // 2. Transformers.js browser bundle + ONNX Runtime WASM -> public/transformers/
+  // 2. ONNX Runtime Web WASM/JSEP workers -> public/transformers/
   const tfDistDir = path.join(projectRoot, 'node_modules', '@huggingface', 'transformers', 'dist');
   const ortDistDir = path.join(projectRoot, 'node_modules', 'onnxruntime-web', 'dist');
   const tfOutDir = path.join(projectRoot, 'public', 'transformers');
 
-  for (const f of ['transformers.web.min.js', 'ort-wasm-simd-threaded.jsep.mjs']) {
-    copyIfDifferent(path.join(tfDistDir, f), path.join(tfOutDir, f), `transformers/${f}`);
-  }
-  for (const f of ['ort-wasm-simd-threaded.jsep.wasm', 'ort-wasm-simd-threaded.wasm']) {
-    const inTf = path.join(tfDistDir, f);
+  const ortRuntimeFiles = [
+    'ort-wasm-simd-threaded.jsep.mjs',
+    'ort-wasm-simd-threaded.jsep.wasm',
+    'ort-wasm-simd-threaded.asyncify.mjs',
+    'ort-wasm-simd-threaded.asyncify.wasm',
+    'ort-wasm-simd-threaded.mjs',
+    'ort-wasm-simd-threaded.wasm',
+  ];
+
+  for (const f of ortRuntimeFiles) {
     const inOrt = path.join(ortDistDir, f);
-    const src = fs.existsSync(inTf) ? inTf : inOrt;
+    const inTf = path.join(tfDistDir, f);
+    const src = fs.existsSync(inOrt) ? inOrt : inTf;
     copyIfDifferent(src, path.join(tfOutDir, f), `transformers/${f}`);
   }
 } catch (err) {

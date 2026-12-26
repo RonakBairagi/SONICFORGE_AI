@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { generateGroundedVideoPlan } from '@/lib/video-creator/planner';
-import type { AudioAnalysisSummary, LyricSegment } from '@/lib/video-creator/types';
+import type { AudioAnalysisSummary, EditingStyleId, LyricSegment } from '@/lib/video-creator/types';
 
 export async function POST(req: NextRequest) {
   try {
@@ -8,6 +8,7 @@ export async function POST(req: NextRequest) {
       fileName?: string;
       creativeDirection?: string;
       preferredMood?: string;
+      editingStyle?: EditingStyleId;
       analysis?: AudioAnalysisSummary;
       segments?: LyricSegment[];
     } | null;
@@ -26,6 +27,7 @@ export async function POST(req: NextRequest) {
       fileName: body.fileName,
       creativeDirection: body.creativeDirection,
       preferredMood: body.preferredMood,
+      editingStyle: body.editingStyle,
       analysis: body.analysis,
       segments: Array.isArray(body.segments) ? body.segments : [],
     });

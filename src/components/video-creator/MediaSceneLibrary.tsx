@@ -13,7 +13,14 @@ import {
   ExternalLink,
   Loader2,
   AlertTriangle,
+  Wand2,
 } from 'lucide-react';
+import {
+  CAMERA_MOTION_CATALOG,
+  EDITING_STYLE_LIST,
+  SCENE_TRANSITION_CATALOG,
+  VISUAL_TREATMENT_CATALOG,
+} from '@/lib/video-creator/effects-library';
 import {
   createClientId,
   normalizeVisualScenes,
@@ -21,17 +28,21 @@ import {
   validateVideoClipInput,
 } from '@/lib/video-creator/timeline-helpers';
 import type {
+  EditingStyleId,
   GeminiVideoPlan,
   KenBurnsMotion,
   SceneTransitionType,
   UnsplashPhotoAsset,
   VideoAspectRatio,
+  VisualEffectId,
   VisualScene,
 } from '@/lib/video-creator/types';
 
 interface MediaSceneLibraryProps {
   durationSec: number;
   aspectRatio: VideoAspectRatio;
+  editingStyle: EditingStyleId;
+  onEditingStyleChange: (style: EditingStyleId) => void;
   plan: GeminiVideoPlan | null;
   scenes: VisualScene[];
   onScenesChange: (next: VisualScene[]) => void;
@@ -43,6 +54,8 @@ interface MediaSceneLibraryProps {
 export function MediaSceneLibrary({
   durationSec,
   aspectRatio,
+  editingStyle,
+  onEditingStyleChange,
   plan,
   scenes,
   onScenesChange,
@@ -108,7 +121,6 @@ export function MediaSceneLibrary({
   };
 
   const handleAddUnsplashPhoto = (photo: UnsplashPhotoAsset) => {
-    // Compliant Unsplash download tracking when user adds asset to video project
     if (photo.downloadLocation) {
       fetch('/api/video-creator/unsplash/track-download', {
         method: 'POST',
@@ -127,9 +139,14 @@ export function MediaSceneLibrary({
       previewUrl: photo.previewUrl,
       naturalWidth: photo.width,
       naturalHeight: photo.height,
-      transitionIn: 'crossfade',
-      transitionDurationSec: 0.65,
-      kenBurns: 'zoom-in',
+      transitionIn: 'light-leak',
+      transitionDurationSec: 0.7,
+      kenBurns: 'ken-burns-drift',
+      motionIntensity: 0.7,
+      visualEffect: 'cinematic-teal-amber',
+      effectIntensity: 0.65,
+      vignetteStrength: 0.42,
+      beatReactive: editingStyle === 'energetic',
       overlayDim: 0.35,
       unsplashMeta: {
         id: photo.id,
@@ -170,8 +187,13 @@ export function MediaSceneLibrary({
         previewUrl: objUrl,
         trimStartSec: 0,
         transitionIn: 'crossfade',
-        transitionDurationSec: 0.6,
+        transitionDurationSec: 0.65,
         kenBurns: isVid ? 'static' : 'zoom-in',
+        motionIntensity: 0.7,
+        visualEffect: 'none',
+        effectIntensity: 0.6,
+        vignetteStrength: 0.38,
+        beatReactive: false,
         overlayDim: 0.32,
       });
     }
@@ -194,43 +216,75 @@ export function MediaSceneLibrary({
 
   const updateScene = (idx: number, patch: Partial<VisualScene>) => {
     const copy = scenes.map((sc, i) => (i === idx ? { ...sc, ...patch } : sc));
-    onScenesChange(patch.endSec !== undefined || patch.startSec !== undefined ? normalizeVisualScenes(copy, Math.max(4, durationSec)) : copy);
+    onScenesChange(
+      patch.endSec !== undefined || patch.startSec !== undefined
+        ? normalizeVisualScenes(copy, Math.max(4, durationSec))
+        : copy
+    );
   };
 
   return (
     <div className="space-y-4">
-      {/* Visual Source Selector */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5 bg-black/30 p-1 rounded-xl border border-white/10">
+      {/* Coherent Editing Style Selector + Auto-Arrange */}
+      <div className="rounded-xl bg-black/25 border border-white/10 p-3 space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
+            <Wand2 className="w-3.5 h-3.5 text-amber-400" />
+            Editing Style & Effect Palette
+          </span>
           <button
             type="button"
-            onClick={() => setSourceTab('unsplash')}
-            className={`px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 transition ${
-              sourceTab === 'unsplash' ? 'bg-plum-600 text-white' : 'text-slate-300 hover:bg-white/5'
-            }`}
+            onClick={() => onAutoArrange(photos)}
+            className="px-3.5 py-1.5 rounded-lg bg-gradient-to-r from-amber-500/20 to-plum-500/25 border border-amber-400/35 text-xs font-semibold text-amber-200 hover:brightness-110 flex items-center gap-1.5"
           >
-            <Search className="w-3.5 h-3.5" />
-            Unsplash Photos
-          </button>
-          <button
-            type="button"
-            onClick={() => setSourceTab('uploads')}
-            className={`px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 transition ${
-              sourceTab === 'uploads' ? 'bg-plum-600 text-white' : 'text-slate-300 hover:bg-white/5'
-            }`}
-          >
-            <Film className="w-3.5 h-3.5" />
-            Upload Photos & Video Clips
+            <Sparkles className="w-3.5 h-3.5 text-amber-400" />
+            Auto-Arrange Varied Effects
           </button>
         </div>
 
+        <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+          {EDITING_STYLE_LIST.map((preset) => {
+            const active = editingStyle === preset.id;
+            return (
+              <button
+                key={preset.id}
+                type="button"
+                onClick={() => onEditingStyleChange(preset.id)}
+                className={`text-left px-2.5 py-2 rounded-lg border text-xs transition ${
+                  active
+                    ? 'bg-plum-700/50 border-amber-400 text-white shadow-sm'
+                    : 'bg-slate-950/50 border-white/10 text-slate-300 hover:border-white/25'
+                }`}
+              >
+                <p className="font-semibold text-[11px]">{preset.label}</p>
+                <p className="text-[10px] text-slate-400 line-clamp-1">{preset.description}</p>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Visual Source Selector */}
+      <div className="flex flex-wrap items-center gap-1.5 bg-black/30 p-1 rounded-xl border border-white/10 w-fit">
         <button
           type="button"
-          onClick={() => onAutoArrange(photos)}
-          className="px-3.5 py-2 rounded-lg bg-gradient-to-r from-amber-500/20 to-plum-500/25 border border-amber-400/35 text-xs font-semibold text-amber-200 hover:brightness-110 flex items-center gap-1.5"
+          onClick={() => setSourceTab('unsplash')}
+          className={`px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 transition ${
+            sourceTab === 'unsplash' ? 'bg-plum-600 text-white' : 'text-slate-300 hover:bg-white/5'
+          }`}
         >
-          <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-          Auto-Arrange to Audio Mood & Sections
+          <Search className="w-3.5 h-3.5" />
+          Unsplash Photos
+        </button>
+        <button
+          type="button"
+          onClick={() => setSourceTab('uploads')}
+          className={`px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 transition ${
+            sourceTab === 'uploads' ? 'bg-plum-600 text-white' : 'text-slate-300 hover:bg-white/5'
+          }`}
+        >
+          <Film className="w-3.5 h-3.5" />
+          Upload Photos & Video Clips
         </button>
       </div>
 
@@ -243,9 +297,8 @@ export function MediaSceneLibrary({
               <div>
                 <p className="font-semibold">UNSPLASH_ACCESS_KEY not set in server environment</p>
                 <p className="text-amber-200/80 mt-0.5">
-                  Add your free Unsplash Developer `UNSPLASH_ACCESS_KEY` to `.env.local` or Vercel Environment
-                  Variables to unlock live photography search. Meanwhile, you can upload your own photos/video clips
-                  or use Ambient Gradient scenes.
+                  Add your Unsplash `UNSPLASH_ACCESS_KEY` to `.env.local` or Vercel Environment Variables, or upload
+                  your own photos/video clips below.
                 </p>
               </div>
             </div>
@@ -386,7 +439,7 @@ export function MediaSceneLibrary({
         </label>
       )}
 
-      {/* Storyboard Scene Timeline */}
+      {/* Storyboard Scene Timeline with Per-Scene AI Effects */}
       <div className="space-y-2">
         <div className="flex items-center justify-between">
           <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
@@ -405,9 +458,14 @@ export function MediaSceneLibrary({
                       title: `Ambient Scene ${scenes.length + 1}`,
                       startSec: 0,
                       endSec: 5,
-                      transitionIn: 'crossfade',
-                      transitionDurationSec: 0.6,
-                      kenBurns: 'zoom-in',
+                      transitionIn: 'light-leak',
+                      transitionDurationSec: 0.7,
+                      kenBurns: 'ken-burns-drift',
+                      motionIntensity: 0.7,
+                      visualEffect: 'soft-glow',
+                      effectIntensity: 0.65,
+                      vignetteStrength: 0.42,
+                      beatReactive: false,
                       overlayDim: 0.25,
                       gradientColors: plan?.colorPalette || ['#1e1b4b', '#4c1d95', '#0f172a'],
                     },
@@ -422,96 +480,129 @@ export function MediaSceneLibrary({
           </button>
         </div>
 
-        <div className="space-y-2 max-h-[290px] overflow-y-auto pr-1">
+        <div className="space-y-2 max-h-[340px] overflow-y-auto pr-1">
           {scenes.map((scene, idx) => (
             <div
               key={scene.id}
-              className="rounded-xl bg-black/30 border border-white/10 p-2.5 flex flex-wrap items-center gap-2.5"
+              className="rounded-xl bg-black/30 border border-white/10 p-2.5 space-y-2"
             >
-              {scene.previewUrl && scene.sourceType !== 'uploaded-video' ? (
-                <img src={scene.previewUrl} alt={scene.title} className="w-14 h-10 rounded-lg object-cover shrink-0" />
-              ) : (
-                <div
-                  className="w-14 h-10 rounded-lg shrink-0 flex items-center justify-center text-[10px] font-semibold text-white/90 border border-white/15"
-                  style={{
-                    background: `linear-gradient(135deg, ${scene.gradientColors?.[0] || '#312e81'}, ${scene.gradientColors?.[1] || '#1e1b4b'})`,
-                  }}
-                >
-                  {scene.sourceType === 'uploaded-video' ? 'VIDEO' : 'CANVAS'}
+              <div className="flex flex-wrap items-center gap-2.5">
+                {scene.previewUrl && scene.sourceType !== 'uploaded-video' ? (
+                  <img src={scene.previewUrl} alt={scene.title} className="w-14 h-10 rounded-lg object-cover shrink-0" />
+                ) : (
+                  <div
+                    className="w-14 h-10 rounded-lg shrink-0 flex items-center justify-center text-[10px] font-semibold text-white/90 border border-white/15"
+                    style={{
+                      background: `linear-gradient(135deg, ${scene.gradientColors?.[0] || '#312e81'}, ${scene.gradientColors?.[1] || '#1e1b4b'})`,
+                    }}
+                  >
+                    {scene.sourceType === 'uploaded-video' ? 'VIDEO' : 'CANVAS'}
+                  </div>
+                )}
+
+                <div className="min-w-[140px] flex-1">
+                  <p className="text-xs font-medium text-slate-100 truncate">{scene.title}</p>
+                  <p className="text-[11px] font-mono text-slate-400">
+                    {scene.startSec.toFixed(1)}s → {scene.endSec.toFixed(1)}s (
+                    {(scene.endSec - scene.startSec).toFixed(1)}s)
+                  </p>
                 </div>
-              )}
 
-              <div className="min-w-[140px] flex-1">
-                <p className="text-xs font-medium text-slate-100 truncate">{scene.title}</p>
-                <p className="text-[11px] font-mono text-slate-400">
-                  {scene.startSec.toFixed(1)}s → {scene.endSec.toFixed(1)}s (
-                  {(scene.endSec - scene.startSec).toFixed(1)}s)
-                </p>
-              </div>
-
-              <select
-                value={scene.transitionIn}
-                onChange={(e) => updateScene(idx, { transitionIn: e.target.value as SceneTransitionType })}
-                aria-label="Scene transition"
-                className="px-2 py-1 rounded bg-slate-900 border border-white/15 text-[11px] text-slate-200"
-              >
-                <option value="crossfade">Crossfade</option>
-                <option value="fade-black">Dip Black</option>
-                <option value="slide-left">Slide Left</option>
-                <option value="zoom-dissolve">Zoom Dissolve</option>
-                <option value="cut">Hard Cut</option>
-              </select>
-
-              <select
-                value={scene.kenBurns}
-                onChange={(e) => updateScene(idx, { kenBurns: e.target.value as KenBurnsMotion })}
-                aria-label="Ken Burns motion"
-                className="px-2 py-1 rounded bg-slate-900 border border-white/15 text-[11px] text-slate-200"
-              >
-                <option value="zoom-in">Slow Zoom In</option>
-                <option value="zoom-out">Slow Zoom Out</option>
-                <option value="pan-left">Pan Left</option>
-                <option value="pan-right">Pan Right</option>
-                <option value="static">Static Frame</option>
-              </select>
-
-              <div className="flex items-center gap-1">
-                <button
-                  type="button"
-                  disabled={idx === 0}
-                  onClick={() => moveScene(idx, -1)}
-                  className="p-1 rounded bg-white/5 hover:bg-white/10 disabled:opacity-30 text-slate-300"
-                  title="Move earlier"
-                >
-                  <ChevronLeft className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  type="button"
-                  disabled={idx === scenes.length - 1}
-                  onClick={() => moveScene(idx, 1)}
-                  className="p-1 rounded bg-white/5 hover:bg-white/10 disabled:opacity-30 text-slate-300"
-                  title="Move later"
-                >
-                  <ChevronRight className="w-3.5 h-3.5" />
-                </button>
-                {scenes.length > 1 && (
+                <div className="flex items-center gap-1">
                   <button
                     type="button"
-                    onClick={() =>
-                      onScenesChange(
-                        normalizeVisualScenes(
-                          scenes.filter((s) => s.id !== scene.id),
-                          Math.max(4, durationSec)
-                        )
-                      )
-                    }
-                    className="p-1 rounded text-rose-400 hover:bg-rose-500/15"
-                    title="Delete scene"
+                    disabled={idx === 0}
+                    onClick={() => moveScene(idx, -1)}
+                    className="p-1 rounded bg-white/5 hover:bg-white/10 disabled:opacity-30 text-slate-300"
+                    title="Move earlier"
                   >
-                    <Trash2 className="w-3.5 h-3.5" />
+                    <ChevronLeft className="w-3.5 h-3.5" />
                   </button>
-                )}
+                  <button
+                    type="button"
+                    disabled={idx === scenes.length - 1}
+                    onClick={() => moveScene(idx, 1)}
+                    className="p-1 rounded bg-white/5 hover:bg-white/10 disabled:opacity-30 text-slate-300"
+                    title="Move later"
+                  >
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+                  {scenes.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onScenesChange(
+                          normalizeVisualScenes(
+                            scenes.filter((s) => s.id !== scene.id),
+                            Math.max(4, durationSec)
+                          )
+                        )
+                      }
+                      className="p-1 rounded text-rose-400 hover:bg-rose-500/15"
+                      title="Delete scene"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
               </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  value={scene.transitionIn}
+                  onChange={(e) => updateScene(idx, { transitionIn: e.target.value as SceneTransitionType })}
+                  aria-label="Scene transition"
+                  className="px-2 py-1 rounded bg-slate-900 border border-white/15 text-[11px] text-slate-200"
+                >
+                  {SCENE_TRANSITION_CATALOG.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      Transition: {t.label}
+                    </option>
+                  ))}
+                </select>
+
+                <select
+                  value={scene.kenBurns}
+                  onChange={(e) => updateScene(idx, { kenBurns: e.target.value as KenBurnsMotion })}
+                  aria-label="Camera motion"
+                  className="px-2 py-1 rounded bg-slate-900 border border-white/15 text-[11px] text-slate-200"
+                >
+                  {CAMERA_MOTION_CATALOG.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      Motion: {m.label}
+                    </option>
+                  ))}
+                </select>
+
+                <select
+                  value={scene.visualEffect || 'none'}
+                  onChange={(e) => updateScene(idx, { visualEffect: e.target.value as VisualEffectId })}
+                  aria-label="Visual treatment effect"
+                  className="px-2 py-1 rounded bg-slate-900 border border-white/15 text-[11px] text-slate-200"
+                >
+                  {VISUAL_TREATMENT_CATALOG.map((v) => (
+                    <option key={v.id} value={v.id}>
+                      Look: {v.label}
+                    </option>
+                  ))}
+                </select>
+
+                <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-300 px-2 py-1 rounded bg-white/5 border border-white/10 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(scene.beatReactive)}
+                    onChange={(e) => updateScene(idx, { beatReactive: e.target.checked })}
+                    className="accent-amber-400"
+                  />
+                  Beat Pulse
+                </label>
+              </div>
+
+              {scene.aiReason && (
+                <p className="text-[10px] text-amber-200/80 pl-1">
+                  AI Director: {scene.aiReason}
+                </p>
+              )}
             </div>
           ))}
         </div>

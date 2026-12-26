@@ -15,6 +15,7 @@ import {
   Loader2,
   CheckCircle2,
   Sparkles,
+  XCircle,
 } from 'lucide-react';
 import {
   createClientId,
@@ -36,9 +37,11 @@ interface LyricSyncEditorProps {
   onSegmentsChange: (next: LyricSegment[]) => void;
   onJumpToTime: (sec: number) => void;
   onRunWhisper: (language: string, engineChoice: WhisperEngineChoice) => Promise<void>;
+  onCancelWhisper: () => void;
   isTranscribing: boolean;
   whisperProgress: WhisperProgressUpdate | null;
   whisperEngineLabel: string | null;
+  whisperError: string | null;
 }
 
 function toSrtClock(sec: number): string {
@@ -58,9 +61,11 @@ export function LyricSyncEditor({
   onSegmentsChange,
   onJumpToTime,
   onRunWhisper,
+  onCancelWhisper,
   isTranscribing,
   whisperProgress,
   whisperEngineLabel,
+  whisperError,
 }: LyricSyncEditorProps) {
   const [languageHint, setLanguageHint] = useState('auto');
   const [engineChoice, setEngineChoice] = useState<WhisperEngineChoice>('auto');
@@ -93,7 +98,7 @@ export function LyricSyncEditor({
     setImportNotice(
       parsed.hasExplicitTimestamps
         ? `Imported ${parsed.segments.length} timed ${parsed.format.toUpperCase()} lines.`
-        : `Added ${parsed.segments.length} draft lines. Click "Set Start" while playing audio to lock exact timing.`
+        : `Added ${parsed.segments.length} draft lines. Click "Set In" while playing audio to lock exact timing.`
     );
   };
 
@@ -132,17 +137,21 @@ export function LyricSyncEditor({
           <div>
             <h3 className="text-sm font-semibold text-slate-100 flex items-center gap-2">
               <Mic className="w-4 h-4 text-amber-400" />
-              Whisper Vocal Transcription & Alignment
+              Whisper Web Vocal Transcription & Alignment
             </h3>
             <p className="text-xs text-slate-400">
-              Extracts timestamped lines and words directly from your uploaded recording.
+              Uses WebGPU acceleration with automatic CPU WebAssembly fallback; manual SRT/LRC always ready.
             </p>
           </div>
 
-          {whisperEngineLabel && (
+          {whisperEngineLabel ? (
             <span className="text-[11px] px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 flex items-center gap-1">
               <CheckCircle2 className="w-3 h-3" />
               {whisperEngineLabel}
+            </span>
+          ) : (
+            <span className="text-[11px] px-2.5 py-1 rounded-full bg-white/5 text-slate-300 border border-white/10">
+              {hasAudio ? 'Ready to transcribe' : 'Upload audio first'}
             </span>
           )}
         </div>
@@ -151,8 +160,9 @@ export function LyricSyncEditor({
           <select
             value={languageHint}
             onChange={(e) => setLanguageHint(e.target.value)}
+            disabled={isTranscribing}
             aria-label="Vocal language hint"
-            className="px-3 py-2 rounded-lg bg-slate-900/90 border border-white/15 text-xs text-slate-200"
+            className="px-3 py-2 rounded-lg bg-slate-900/90 border border-white/15 text-xs text-slate-200 disabled:opacity-50"
           >
             <option value="auto">Auto-detect language</option>
             <option value="en">English</option>
@@ -164,12 +174,13 @@ export function LyricSyncEditor({
           <select
             value={engineChoice}
             onChange={(e) => setEngineChoice(e.target.value as WhisperEngineChoice)}
+            disabled={isTranscribing}
             aria-label="Whisper model preset"
-            className="px-3 py-2 rounded-lg bg-slate-900/90 border border-white/15 text-xs text-slate-200"
+            className="px-3 py-2 rounded-lg bg-slate-900/90 border border-white/15 text-xs text-slate-200 disabled:opacity-50"
           >
             <option value="auto">Whisper Auto (Fastest)</option>
             <option value="browser-tiny">Browser Whisper Tiny (Fast)</option>
-            <option value="browser-base">Browser Whisper Base (Better Multilingual)</option>
+            <option value="browser-base">Browser Whisper Base (Multilingual)</option>
           </select>
 
           <button
@@ -186,10 +197,21 @@ export function LyricSyncEditor({
             ) : (
               <>
                 <Sparkles className="w-3.5 h-3.5" />
-                Transcribe Vocals (Whisper)
+                Transcribe Vocals (Whisper Web)
               </>
             )}
           </button>
+
+          {isTranscribing && (
+            <button
+              type="button"
+              onClick={onCancelWhisper}
+              className="px-3 py-2 rounded-lg bg-rose-500/15 border border-rose-500/30 text-rose-200 text-xs font-semibold hover:bg-rose-500/25 flex items-center gap-1.5"
+            >
+              <XCircle className="w-3.5 h-3.5" />
+              Cancel
+            </button>
+          )}
 
           <button
             type="button"
@@ -226,15 +248,34 @@ export function LyricSyncEditor({
         {isTranscribing && whisperProgress && (
           <div className="space-y-1.5 pt-1">
             <div className="flex justify-between text-[11px] text-amber-300">
-              <span>{whisperProgress.message}</span>
-              <span>{whisperProgress.progressPercent}%</span>
+              <span>
+                {whisperProgress.message}
+                {whisperProgress.backendLabel ? ` [${whisperProgress.backendLabel}]` : ''}
+              </span>
+              <span className="font-mono">{whisperProgress.progressPercent}%</span>
             </div>
             <div className="w-full h-1.5 rounded-full bg-white/10 overflow-hidden">
               <div
                 className="h-full bg-gradient-to-r from-plum-500 to-amber-400 transition-all duration-200"
-                style={{ width: `${whisperProgress.progressPercent}%` }}
+                style={{ width: `${Math.max(4, whisperProgress.progressPercent)}%` }}
               />
             </div>
+          </div>
+        )}
+
+        {whisperError && !isTranscribing && (
+          <div className="rounded-lg bg-rose-500/10 border border-rose-500/25 p-2.5 text-xs text-rose-200 flex items-start justify-between gap-2">
+            <span className="flex items-start gap-2">
+              <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+              <span>{whisperError}</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => setShowImportBox(true)}
+              className="px-2.5 py-1 rounded bg-white/10 hover:bg-white/20 text-[11px] font-semibold text-white shrink-0"
+            >
+              Import SRT/LRC
+            </button>
           </div>
         )}
 
@@ -287,7 +328,7 @@ export function LyricSyncEditor({
             <Clock className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
             <span>
               Some pasted lines are marked as manual drafts. Press Play on the preview and click{' '}
-              <strong>In</strong> / <strong>Out</strong> on each line to stamp exact vocal timing.
+              <strong>Set In</strong> / <strong>Set Out</strong> on each line to stamp exact vocal timing.
             </span>
           </div>
         )}
@@ -298,7 +339,7 @@ export function LyricSyncEditor({
         <div className="rounded-xl border border-dashed border-white/15 p-6 text-center space-y-1.5">
           <p className="text-sm text-slate-300 font-medium">No vocal captions on timeline yet</p>
           <p className="text-xs text-slate-400 max-w-md mx-auto">
-            Click <strong>Transcribe Vocals (Whisper)</strong> to extract timestamps from your audio, import a
+            Click <strong>Transcribe Vocals (Whisper Web)</strong> to extract timestamps from your audio, import a
             `.SRT` / `.LRC` file, or keep no captions for pure instrumental visuals.
           </p>
         </div>
@@ -404,7 +445,11 @@ export function LyricSyncEditor({
                   </button>
 
                   <span className="text-[10px] px-1.5 py-0.5 rounded bg-white/5 text-slate-400">
-                    {seg.timingSource === 'manual-untimed' ? 'draft' : `${(seg.endSec - seg.startSec).toFixed(1)}s`}
+                    {seg.timingSource === 'manual-untimed'
+                      ? 'draft'
+                      : seg.words && seg.words.length > 0
+                      ? `${(seg.endSec - seg.startSec).toFixed(1)}s • word-sync`
+                      : `${(seg.endSec - seg.startSec).toFixed(1)}s • line-sync`}
                   </span>
 
                   <div className="ml-auto flex items-center gap-1">
